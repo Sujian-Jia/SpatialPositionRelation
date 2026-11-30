@@ -7,7 +7,7 @@
 ## 代码结构
 
 ```
-Spatial_Qt/                  Qt 主程序
+Spatial_Qt/                  Qt 主程序、单文件发布启动器与打包脚本
 SpatialPositionRelation/     Unity 工程
   Native7Dof/                原生动力学、ABI 与回归脚本
   Docs/                      说明与验收记录
@@ -29,7 +29,7 @@ Qt 启动时先占一个本机空闲端口，把端口号和一次性令牌通�
 
 ## 工况与操作
 
-1. 双击 `dist` 下的 `SpatialPositionRelation.exe`，等右上角出现「Unity 就绪 · TCP 已连接」。
+1. 双击 `dist` 下的 `SpatialPositionRelation.exe`。第一次启动会先在 `dist` 同级建一个 `.spatial-runtime`，把封在 EXE 里的 Qt 和 Unity 运行文件解出来；`dist` 在 C 盘时它会改用 D 盘起的可写卷。之后等右上角出现「Unity 就绪 · TCP 已连接」。
 2. 总览左上角可以勾选多路相机，画面在右侧纵向排列；双击子视图铺满，再双击还原。选「固定视角」保持预设构图，选「可拖动视角」后用左键环绕、滚轮缩放。
 3. 「位置/机构」点「播放」跑完整工况。目标先主动接近，己方机械臂在 6.089 秒抓捕，39.218 秒端口接触，58.002 秒锁紧，64.0 秒分离。「暂停」「继续」「复位」和倍率（0.25–16）都在同一页。
 4. 敏感器表格里，「未来预警 (s)」是预报出的第一个连续遮挡区间，「当前遮挡」「可见点/总点数」「面积入场/可见」「太阳入射」「直射受光」「遮挡来源」「建议」随遥测刷新。
@@ -66,6 +66,8 @@ powershell -ExecutionPolicy Bypass -File Spatial_Qt/build.ps1
 powershell -ExecutionPolicy Bypass -File Spatial_Qt/build.ps1 -DistributionDirectory "$PWD\dist-candidate"
 ```
 
+构建时先落一份 payload：Qt exe、`windeployqt` 补的运行库、Unity Player 和 `config/`，都在 `Spatial_Qt/SpatialPositionRelation/build/release-payload/<时间戳>/` 下。然后用 MinGW 编 `Spatial_Qt/ReleaseLauncher.cpp` 得到启动器，`Pack-Release.ps1` 把 payload 附在启动器后面，输出一个 `dist/SpatialPositionRelation.exe`。分发时拷这一个文件就行。
+
 `build.ps1` 顶部有四个绝对路径，换成自己机器上的：
 
 ```powershell
@@ -101,7 +103,7 @@ cmake -G "MinGW Makefiles" -S .\Spatial_Qt\SpatialPositionRelation `
 cmake --build .\Spatial_Qt\SpatialPositionRelation\build\Release --parallel 4
 ```
 
-正式发布由构建脚本调用 `windeployqt` 并封装运行依赖。查看构建日志和验收说明使用 [BUILD_AND_RUN.md](SpatialPositionRelation/Docs/BUILD_AND_RUN.md)。
+构建日志和验收说明见 [BUILD_AND_RUN.md](SpatialPositionRelation/Docs/BUILD_AND_RUN.md)。
 
 ## 配置
 
@@ -115,7 +117,7 @@ cmake --build .\Spatial_Qt\SpatialPositionRelation\build\Release --parallel 4
 | `overviewMode` | 总览模式，`fixed` 是固定视角 |
 | `displaySensorIds` | 默认同时显示的相机 |
 | `orbit` | 轨道根数、时间倍率、闰秒和历元 |
-| `sensors[]` | 六路敏感器的类型、安装位、局部位姿、视场角和告警阈值 |
+| `sensors[]` | 六路敏感器的类型、安装位、局部位姿、视场角，以及遮挡距离、遮挡角度、严重光照三个门限 |
 
 机械臂三路相机的 `targetId` 是 `GRAPPLE-FIXTURE`，`sampleRadiusM` 是示意采样的半跨距，默认 0.015 m；靶标解析、遮挡和预报引用的是同一个捕获座基准。
 
@@ -135,9 +137,9 @@ Qt 和 Unity 之间是 UTF-8 JSONL，`state` 里用 `demoDocking`、`demoRunId`�
 
 ## 数据
 
-默认写在程序目录的 `data/` 下：`config/user_config.json` 是参数，`logs/` 是诊断日志，`output/sensors/` 放遥测和相机图片。
+打包版默认写 `dist` 同级的 `.spatial-runtime/data`（数据目录必须落在非 C 盘，否则启动时会让你重新选）；直接从构建目录运行 Qt 时，默认是程序目录下的 `data/`。里面 `config/user_config.json` 是参数，`logs/` 是诊断日志，`output/sensors/` 放遥测和相机图片。
 
-数据根目录的优先级是 `--data-root "<路径>"` → `config/data_root.txt` → `data/`。启动时取消选择数据目录会进只读模式。
+数据根目录的优先级是 `--data-root "<路径>"` → `config/data_root.txt` → 默认的 `data`（打包版就是 `.spatial-runtime/data`）。启动时取消选择数据目录会进只读模式。
 
 ## 仓库约定
 
@@ -152,6 +154,7 @@ Qt 和 Unity 之间是 UTF-8 JSONL，`state` 里用 `demoDocking`、`demoRunId`�
 - 未来遮挡只算两器和机构的动态遮挡，太阳轨道用独立时钟。
 - 外部交会对接联调按确认的范围延期了。飞行实装尺寸和光照绝对值需要甲方的图纸、接口坐标和标定资料，目前验收的是原生工况、算法和参考装配。
 - 第七轮固定帧继续实测。六路相机共 30 组对照中 7 组 PNG 字节存在差异，每张最多 2 个像素，最大单通道差 1/255。数值和部件名单对照一致，记录在验收矩阵中。
+- 任务书 M06a 的判据口径还留了一处待确认，遮挡角的量测定义也在等确认，来龙去脉记在第五、六轮的文档里。
 - 换实装模型时，要重新核对舱体端面、七关节顺序、J7 夹爪、抓捕标记、帆板和相机安装点。
 
 ## 文档
@@ -167,6 +170,8 @@ Qt 和 Unity 之间是 UTF-8 JSONL，`state` 里用 `demoDocking`、`demoRunId`�
 - `7DOF_算法一致性核对.md` 七项算法逐帧对照、穿模核查
 - `7DOF_装配标定.md` 七段连杆、基座与捕获座的标定
 - `敏感器位姿核对.md` 六路位姿、靶标与两种装配口径
+
+第五轮之后的核对记录按轮次命名：`第五轮_方案A与任务书.md`、`第六轮_任务书回源与交付核对.md`、`第六轮_轴向与关节轴核对.md`、`第七轮_预警表格与模型轴向核对.md`。任务书条款的出处和差距另见 `任务书符合性核对.md`，连杆断续那类问题的排查过程在 `机械臂断续与附着_归因报告.md`。
 
 验收证据（截图、日志、原始报文）在作者本地的 `归档/验收证据/` 里，没随仓库发布，文档里的那类链接打不开是正常的。
 
