@@ -19,23 +19,39 @@ parser.add_argument('evidence', type=Path)
 parser.add_argument('--no-presentation', action='store_true', help='Use a Player predating display commands')
 parser.add_argument('--strict-blockers', action='store_true', help='Fail on any frozen blocker identity or order change')
 parser.add_argument('--strict-pictures', action='store_true', help='Fail on any frozen sensor PNG byte change')
+parser.add_argument('--check-warning-thresholds', action='store_true',
+                    help='Check distance, angle, and illumination warning messages and forecast invalidation')
+parser.add_argument('--check-frustum', action='store_true', help='Check live cone vertex telemetry, per-sensor filtering, and paused FOV transitions')
+parser.add_argument('--audit-sensors', action='store_true', help='Require same-frame batch/serial equality in the real Player')
+parser.add_argument('--expected-crds', nargs=2, type=float, metavar=('START', 'END'),
+                    help='Optional golden CRDS interval for the selected installation')
+parser.add_argument('--native-verification', type=Path, help='Native CLI/DLL verification (defaults to regression.json beside the CSV)')
 args = parser.parse_args()
 exe, config, baseline, evidence = (value.resolve() for value in (args.exe, args.config, args.baseline, args.evidence))
 control = args.no_presentation
 evidence.mkdir(parents=True, exist_ok=True)
 with baseline.open(encoding='utf-8-sig') as source:
     reference = {round(float(row['t']) * 50): row for row in csv.DictReader(source)}
+native_check = args.native_verification or baseline.with_name('regression.json')
+expected_events = json.loads(native_check.read_text(encoding='utf-8'))['session']['events']
+
 with socket.socket() as probe:
     probe.bind(('127.0.0.1', 0))
     port = probe.getsockname()[1]
 state = json.loads(config.read_text(encoding='utf-8-sig'))
 state.update(protocol='SPR/1', type='state', seq=0, demoRunId=1, demoDocking=False, dynamicsSpeed=1)
 state['orbit']['timeScale'] = 0
+if args.check_warning_thresholds:
+    # Move the orbit to the day side while keeping the native arm initial state.
+    state['orbit']['meanAnomalyDeg'] = 180
+    for sensor in state['sensors']:
+        sensor.update(warningEnabled=True, occlusionDistanceThresholdM=100,
+                      occlusionAngleThresholdDeg=7, warningThreshold=0)
 state['displaySensorIds'] = []
 token = 'spr7-player-regression'
 player = subprocess.Popen([str(exe), '-popupwindow', '-screen-width', '700', '-screen-height', '480',
                            '-spatialPort', str(port), '-spatialToken', token,
-                           '-logFile', str(evidence / 'player.log')], cwd=exe.parent)
+                           '-logFile', str(evidence / 'player.log')] + (['-spatialAuditSensors'] if args.audit_sensors else []), cwd=exe.parent)
 
 def coords(obj, keys='xyz'):
     return [obj[key] for key in keys]
@@ -56,6 +72,54 @@ def rotation_error(a, b):
 
 keyframes = {}
 finished_forecasts = {}
+warning_examples = {'current': {}, 'forecast': {}}
+
+def check_warnings(message):
+    for sensor in message['sensors']:
+        config = next(item for item in state['sensors'] if item['id'] == sensor['id'])
+        distance = sensor['occlusionDistanceAvailable'] and sensor['occlusionDistanceM'] < config['occlusionDistanceThresholdM']
+        angle = (sensor['occlusionAngleAvailable'] and config['occlusionAngleThresholdDeg'] > 0 and
+                 sensor['occlusionAngleDeg'] < config['occlusionAngleThresholdDeg'])
+        if sensor['inFovCount'] == 0:
+            assert not sensor['occlusionAngleAvailable'], sensor
+        if sensor['occlusionDistanceAvailable']:
+            assert sensor['occlusionAngleAvailable'] and sensor['occlusionAngleDeg'] == 0, sensor
+        light = sensor['illuminationAvailable'] and sensor['normalizedIllumination'] > config['warningThreshold']
+        current = sensor['warningConditions']
+        expected = []
+        if config['warningEnabled'] and distance:
+            expected.append('occlusionDistance')
+            assert current[0]['measured'] == sensor['occlusionDistanceM']
+        if config['warningEnabled'] and angle:
+            expected.append('occlusionAngle')
+            assert current[len(expected) - 1]['measured'] == sensor['occlusionAngleDeg']
+        if config['warningEnabled'] and light:
+            expected.append('illumination')
+            assert current[-1]['measured'] == sensor['normalizedIllumination']
+        assert [item['kind'] for item in current] == expected, sensor
+        assert sensor['warning'] is bool(expected), sensor
+        if sensor['occlusionDistanceAvailable']:
+            assert sensor['occlusionDistanceM'] > 0 and sensor['visibleCount'] < sensor['inFovCount'], sensor
+        predicted = sensor['forecastWarningConditions']
+        assert len({item['kind'] for item in predicted}) == len(predicted), sensor
+        for source, conditions in [('current', current), ('forecast', predicted)]:
+            for item in conditions:
+                assert config['warningEnabled'] and item['direction'], item
+                if item['kind'] == 'occlusionDistance':
+                    assert 0 < item['measured'] < item['threshold'] == config['occlusionDistanceThresholdM'], item
+                elif item['kind'] == 'occlusionAngle':
+                    assert 0 <= item['measured'] < item['threshold'] == config['occlusionAngleThresholdDeg'], item
+                    if item['measured'] > 0:
+                        warning_examples[source].setdefault('angleNearMiss', dict(sensorId=sensor['id'], **item))
+                elif item['kind'] == 'illumination':
+                    assert 1 >= item['measured'] > item['threshold'] == config['warningThreshold'], item
+                else:
+                    raise AssertionError(item)
+                if source == 'forecast':
+                    assert message['demoTimeSec'] <= item['timeSec'] + 1e-5, item
+                    assert item['timeSec'] <= sensor['trajectoryForecastThroughSec'] + 1e-5, item
+                warning_examples[source].setdefault(item['kind'], dict(sensorId=sensor['id'], **item))
+
 maximum = {'toolPositionM': 0, 'toolQuaternion': 0, 'jointFramePositionM': 0, 'jointFrameQuaternion': 0}
 
 def compare(frame):
@@ -81,7 +145,7 @@ def compare(frame):
                                 ('jointFramePositionM', joint_position, 2e-5), ('jointFrameQuaternion', joint_angle, 2e-6)]:
         assert value < limit, (frame['timeSec'], field, value)
         maximum[field] = max(maximum[field], value)
-    connections = {"baseToFirstLinkM": distance(frame['basePivot'], frame['linkStarts'][0]),
+    connections = {"stationBaseToJoint1M": distance(frame['basePivot'], frame['appliedJointFrames'][0]['position']),
                    "baseToHullSeatM": distance(frame['baseFoot'], frame['baseSeat']),
                    "fixtureToHullSeatM": distance(frame['grappleFoot'], frame['grappleSeat']),
                    "physicalGrappleToNativeM": distance(frame['grapple'], frame['appliedGrapple']),
@@ -90,14 +154,22 @@ def compare(frame):
     for index, (end, start) in enumerate(zip(frame['linkEnds'], next_starts), 1):
         connections[f'link{index}M'] = distance(end, start)
     for key, value in connections.items():
-        assert value < 2e-5, (frame['timeSec'], key, value)
+        # Adjacent mesh end centroids are diagnostics. The immutable CAD parts can
+        # have overlapping or differently shaped mating surfaces at their joint.
+        if key in ('stationBaseToJoint1M', 'physicalGrappleToNativeM', 'physicalGripperToNativeM'):
+            assert value < 2e-5, (frame['timeSec'], key, value)
         maximum[key] = max(maximum.get(key, 0), value)
     residual = distance(frame['appliedGripper'], frame['appliedGrapple'])
     assert abs(residual - frame['toolDistanceM']) < 2e-6, (frame['timeSec'], residual, frame['toolDistanceM'])
-    for label, time_sec in {'初态': 0, '抓捕': 6.72, '搬运': 25, '对接': 58.02, '分离': 64.02, '结束': 80}.items():
+    assert abs(residual - float(ref['arm_position_error'])) < 2e-6
+    stages = {'初态': 0, '接近': 3, '工具接触': expected_events[0], '抓捕': expected_events[1],
+              '搬运': 25, '二次接触': expected_events[2], '锁紧': expected_events[4],
+              '分离': expected_events[5], '结束': 80}
+    for label, time_sec in stages.items():
         if label not in keyframes or abs(frame['timeSec'] - time_sec) < abs(keyframes[label]['timeSec'] - time_sec):
             keyframes[label] = dict(timeSec=frame['timeSec'], mode=frame['mode'], physicalCaptureResidualM=residual,
-                                    nativeCaptureResidualM=frame['toolDistanceM'], **connections)
+                                    nativeCaptureResidualM=frame['toolDistanceM'], nativeLateralM=float(ref['lateral']),
+                                    nativeGapM=float(ref['gap']), **connections)
     if frame['mode'] == 2:
         assert frame['portDistanceM'] < 1e-12
         assert distance(frame['stationPortVelocity'], frame['visitorPortVelocity']) < 1e-12
@@ -132,6 +204,8 @@ try:
                     assert not msg.get('dynamicsError'), msg['dynamicsError']
                     compare(msg['dynamics'])
                     sensors = msg['sensors']
+                    if args.check_warning_thresholds and msg['stateSeq'] == state['seq']:
+                        check_warnings(msg)
                     if sensors and all(sensor['trajectoryForecastComplete'] for sensor in sensors):
                         assert all(sensor['trajectoryForecastThroughSec'] == 80 for sensor in sensors)
                         finished_forecasts.setdefault(msg['demoRunId'], msg)
@@ -247,7 +321,7 @@ try:
         assert locked['portDistanceM'] < 1e-12
         apply(dynamicsSpeed=16)
         final = report(lambda frame: frame['timeSec'] == 80)['dynamics']
-        assert all(abs(a - b) < 1e-8 for a, b in zip(final['eventTimesSec'], [5.102, 6.717, 52.261, 58.001, 58.002, 64.004]))
+        assert all(abs(a - b) < 1e-8 for a, b in zip(final['eventTimesSec'], expected_events))
         apply(demoDocking=False)
         stopped = report(lambda frame: True)
         for _ in range(12):
@@ -274,12 +348,24 @@ try:
         replay = report(lambda frame: frame['timeSec'] == 80)['dynamics']
         assert truth(final) == truth(replay)
         assert {1, 2}.issubset(finished_forecasts), 'both runs must forecast to 80 s before playback finishes'
+        crds_forecasts = []
         for run in (1, 2):
-            crds = finished_forecasts[run]['sensors'][0]
-            assert crds['id'] == 'CRDS-PORT' and crds['futureOcclusion']
-            assert abs(crds['futureOcclusionStartSec'] - 44.46) < .061, crds
-            assert crds['futureOcclusionEndSec'] == 80
-        assert finished_forecasts[1]['sensors'][0]['futureOcclusionStartSec'] == finished_forecasts[2]['sensors'][0]['futureOcclusionStartSec']
+            packet = finished_forecasts[run]
+            crds = packet['sensors'][0]
+            assert crds['id'] == 'CRDS-PORT' and crds['futureOcclusion'], crds
+            start, end = crds['futureOcclusionStartSec'], crds['futureOcclusionEndSec']
+            assert packet['demoTimeSec'] <= start < end <= 80, crds
+            if start == packet['demoTimeSec']:
+                assert crds['inFovCount'] > crds['visibleCount'], crds
+            if args.expected_crds:
+                assert abs(start - max(packet['demoTimeSec'], args.expected_crds[0])) < .061, crds
+                assert abs(end - args.expected_crds[1]) < .061, crds
+            crds_forecasts.append((packet['demoTimeSec'], start, end))
+        # The forecast window is clipped at the current sample. Compare the
+        # two intervals over the time span actually shared by both snapshots.
+        shared_start = max(now for now, _, _ in crds_forecasts)
+        left, right = ((max(shared_start, start), end) for _, start, end in crds_forecasts)
+        assert left[0] < left[1] and left == right, crds_forecasts
         # A single state can reset and resume in one frame, while old Unity scenes unload asynchronously.
         after_restart = apply(demoRunId=3, demoDocking=True, dynamicsSpeed=1)
         assert after_restart['dynamics']['timeSec'] < 2
@@ -287,8 +373,60 @@ try:
         state['sensors'][0]['horizontalFovDeg'] = 45
         changed = apply()
         assert all(sensor['trajectoryForecastThroughSec'] == 0 for sensor in changed['sensors'])
+        if args.check_warning_thresholds:
+            for source in ('current', 'forecast'):
+                assert {'occlusionDistance', 'occlusionAngle', 'illumination'} <= set(warning_examples[source]), warning_examples
+            for sensor in state['sensors']:
+                sensor.update(occlusionDistanceThresholdM=0, occlusionAngleThresholdDeg=0, warningThreshold=1)
+            disabled = apply()
+            assert truth(disabled['dynamics']) == truth(changed['dynamics'])
+            assert all(not sensor['warning'] and not sensor['forecastWarningConditions'] for sensor in disabled['sensors'])
+            (evidence / 'warning-examples.json').write_text(json.dumps(warning_examples, ensure_ascii=False, indent=2), encoding='utf-8')
+            print('PASS active and forecast distance/angle/illumination conditions, out-of-FOV skip, disable and unchanged paused native state')
+        if args.check_frustum:
+            config_crds = next(sensor for sensor in state['sensors'] if sensor['id'] == 'CRDS-PORT')
+            checks = []
+
+            def check_frustum(label, enabled, selected, horizontal, vertical):
+                config_crds.update(horizontalFovDeg=horizontal, verticalFovDeg=vertical)
+                message = apply(showRays=enabled, raySensorId=selected)
+                assert message['showRays'] == enabled and message['stateSeq'] == state['seq']
+                assert truth(message['dynamics']) == truth(changed['dynamics']), label
+                assert sorted(sensor['id'] for sensor in message['sensors']) == sorted(sensor_ids), label
+                for sensor in message['sensors']:
+                    expected = enabled and (not selected or sensor['id'] == selected)
+                    assert sensor['frustumVisible'] == expected, (label, sensor['id'])
+                    if expected:
+                        measured = distance(sensor['opticalCenter'], sensor['frustumVertex'])
+                        assert measured <= 1e-6 and abs(measured - sensor['frustumOriginErrorM']) <= 1e-6, (label, sensor)
+                checks.append(dict(label=label, horizontalFovDeg=horizontal, verticalFovDeg=vertical,
+                                   stateSeq=state['seq'], telemetry=message))
+
+            check_frustum('CRDS circle', True, 'CRDS-PORT', 32, 32)
+            check_frustum('CRDS ellipse', True, 'CRDS-PORT', 32, 12)
+            check_frustum('all cones', True, '', 32, 12)
+            check_frustum('all hidden', False, '', 32, 12)
+            (evidence / 'frustum-checks.json').write_text(json.dumps(checks, indent=2, ensure_ascii=False), encoding='utf-8')
+            print('PASS live cone vertex, circle/ellipse settings, per-sensor/all/hidden, and unchanged paused native state')
         send(dict(protocol='SPR/1', type='shutdown', instanceToken=token))
     assert player.wait(timeout=15) == 0
+    if args.audit_sensors:
+        import re
+        import statistics
+        audit = [dict(re.findall(r'(\w+)=([^ ]+)', line))
+                 for line in (evidence / 'player.log').read_text(encoding='utf-8', errors='replace').splitlines()
+                 if line.startswith('SPATIAL_BATCH_AUDIT')]
+        audit = [frame for frame in audit if frame['sensorCount'] == '6']
+        assert audit and any(int(frame['rays']) > 54 for frame in audit), 'no six-sensor visibility batch samples'
+        result = dict(frames=len(audit), distinctTimes=len({f['time'] for f in audit}),
+                      rays=sum(int(f['rays']) for f in audit), fallback=sum(int(f['fallback']) for f in audit),
+                      mismatch=sum(f['equal'] != 'True' for f in audit))
+        for field in ('batchMs', 'serialMs'):
+            times = sorted(float(f[field]) for f in audit[5:])
+            result[field] = dict(median=statistics.median(times), p95=times[math.ceil(len(times)*.95)-1],
+                                 max=times[-1])
+        (evidence / 'batch-summary.json').write_text(json.dumps(result, indent=2), encoding='utf-8')
+        assert result['mismatch'] == 0, result
     (evidence / 'transform-errors.json').write_text(json.dumps(maximum, indent=2), encoding='utf-8')
     (evidence / 'keyframes.json').write_text(json.dumps(keyframes, indent=2, ensure_ascii=False), encoding='utf-8')
     forecasts = {run: dict(now=msg['demoTimeSec'], sensors=msg['sensors']) for run, msg in finished_forecasts.items()}

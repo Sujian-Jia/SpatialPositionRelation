@@ -13,7 +13,10 @@ public sealed class SpatialOcclusionForecast : IDisposable
     private SpatialDynamicsAdapter.ForecastSamples rollout;
     private readonly Dictionary<string, List<Sample>> sensors = new Dictionary<string, List<Sample>>();
     private readonly SpatialSensorView[] views;
-    private readonly Vector3 sun;
+    private readonly Dictionary<string, SpatialSensorConfig> configurations = new Dictionary<string, SpatialSensorConfig>();
+    internal delegate Vector2Int MeasureOcclusion(SpatialSensorView view, SpatialCraftAssembly station,
+        SpatialCraftAssembly visitor, out float nearestBlockerM, out float angleDeg);
+    private readonly Func<double, (Vector3 direction, bool earthShadow)> solarAtTime;
     private readonly Action<SpatialCraftAssembly, Vector3, bool> trackSolar;
     private readonly SpatialCraftAssembly station;
     private readonly SpatialCraftAssembly visitor;
@@ -24,16 +27,20 @@ public sealed class SpatialOcclusionForecast : IDisposable
     {
         public readonly double time;
         public readonly int inView, blocked;
-        public Sample(double time, int inView, int blocked)
+        public readonly float distanceWarningM, angleWarningDeg, illuminationWarning;
+        public Sample(double time, int inView, int blocked, float distanceWarningM, float angleWarningDeg, float illuminationWarning)
         {
             this.time = time;
             this.inView = inView;
             this.blocked = blocked;
+            this.distanceWarningM = distanceWarningM;
+            this.angleWarningDeg = angleWarningDeg;
+            this.illuminationWarning = illuminationWarning;
         }
     }
 
     public SpatialOcclusionForecast(SpatialDynamicsAdapter source, SpatialCraftAssembly liveStation,
-        SpatialCraftAssembly liveVisitor, Vector3 sunDirection,
+        SpatialCraftAssembly liveVisitor, Func<double, (Vector3 direction, bool earthShadow)> solarAtTime,
         Action<SpatialCraftAssembly, Vector3, bool> applySolarTracking)
     {
         scene = SceneManager.CreateScene("7DOF 遮挡预测 " + Guid.NewGuid().ToString("N"), new CreateSceneParameters(LocalPhysicsMode.Physics3D));
@@ -49,15 +56,19 @@ public sealed class SpatialOcclusionForecast : IDisposable
             foreach (SpatialSensorView view in views)
             {
                 view.enabled = false;
-                view.ForecastRay = physics.IsBlocked;
+                view.ForecastRay = physics.FirstHitDistance;
+                view.OcclusionEdges = physics.Edges;
                 SpatialSensorView original = Array.Find(originals, sensor => sensor.sensorId == view.sensorId);
                 view.configuration = original.configuration;
                 if (view.configuration != null && view.configuration.enabled)
+                {
                     sensors.Add(view.sensorId, new List<Sample>());
+                    configurations.Add(view.sensorId, view.configuration);
+                }
             }
             geometry = source.ForForecastGeometry(station, visitor);
             rollout = source.Fork();
-            sun = sunDirection;
+            this.solarAtTime = solarAtTime;
             trackSolar = applySolarTracking;
             through = source.TimeSec;
         }
@@ -79,7 +90,7 @@ public sealed class SpatialOcclusionForecast : IDisposable
 
     public void SetPaused(bool paused) => rollout?.SetPaused(paused);
 
-    public void Work(double milliseconds, Func<SpatialSensorView, SpatialCraftAssembly, SpatialCraftAssembly, Vector2Int> evaluate)
+    internal void Work(double milliseconds, MeasureOcclusion evaluate)
     {
         if (rollout == null) return;
         long started = Stopwatch.GetTimestamp();
@@ -87,13 +98,18 @@ public sealed class SpatialOcclusionForecast : IDisposable
         {
             geometry.ApplyForecastFrame(sample);
             needsFirstSample = false;
+            (Vector3 sun, bool earthShadow) = solarAtTime(geometry.TimeSec);
             trackSolar(station, sun, false);
             trackSolar(visitor, sun, true);
             foreach (SpatialSensorView view in views)
             {
                 if (!sensors.TryGetValue(view.sensorId, out List<Sample> samples)) continue;
-                Vector2Int counts = evaluate(view, station, visitor);
-                samples.Add(new Sample(geometry.TimeSec, counts.x, counts.y));
+                Vector2Int counts = evaluate(view, station, visitor, out float nearestBlockerM, out float angleDeg);
+                float illumination = view.ForecastIllumination(sun, earthShadow);
+                samples.Add(new Sample(geometry.TimeSec, counts.x, counts.y,
+                    view.DistanceWarning(nearestBlockerM) ? nearestBlockerM : float.PositiveInfinity,
+                    view.AngleWarning(angleDeg) ? angleDeg : float.PositiveInfinity,
+                    view.IlluminationWarning(illumination) ? illumination : 0));
             }
             through = geometry.TimeSec;
             if (through == SpatialDynamicsAdapter.EndTime)
@@ -117,10 +133,19 @@ public sealed class SpatialOcclusionForecast : IDisposable
         result.trajectoryForecastComplete = through == SpatialDynamicsAdapter.EndTime;
         int blocked = 0, outOfFov = 0;
         bool firstIntervalClosed = false;
+        SpatialSensorConfig config = configurations[result.id];
+        SpatialWarningCondition distance = null, angle = null, illumination = null;
         int first = Mathf.RoundToInt((float)((now - samples[0].time) / SpatialDynamicsAdapter.SampleSeconds));
         for (int i = Math.Max(0, first); i < samples.Count; i++)
         {
             Sample sample = samples[i];
+            float timeSec = (float)Math.Max(now, sample.time);
+            if (distance == null && !float.IsPositiveInfinity(sample.distanceWarningM))
+                distance = SpatialWarningCondition.Distance(sample.distanceWarningM, config.occlusionDistanceThresholdM, timeSec);
+            if (angle == null && !float.IsPositiveInfinity(sample.angleWarningDeg))
+                angle = SpatialWarningCondition.Angle(sample.angleWarningDeg, config.occlusionAngleThresholdDeg, timeSec);
+            if (illumination == null && sample.illuminationWarning > 0)
+                illumination = SpatialWarningCondition.Illumination(sample.illuminationWarning, config.warningThreshold, timeSec);
             if (sample.blocked == 0)
             {
                 if (sample.inView == 0 && i+1 < samples.Count) outOfFov++;
@@ -140,6 +165,14 @@ public sealed class SpatialOcclusionForecast : IDisposable
                 result.futureOcclusionStartSec = (float)Math.Max(now, sample.time);
                 result.futureOcclusionEndSec = (float)through;
             }
+        }
+        if (distance != null || angle != null || illumination != null)
+        {
+            var warnings = new List<SpatialWarningCondition>(3);
+            if (distance != null) warnings.Add(distance);
+            if (angle != null) warnings.Add(angle);
+            if (illumination != null) warnings.Add(illumination);
+            result.forecastWarningConditions = warnings.ToArray();
         }
         result.trajectoryForecastBlockedSec = (float)(blocked * SpatialDynamicsAdapter.SampleSeconds);
         result.trajectoryForecastOutOfFovSec = (float)(outOfFov * SpatialDynamicsAdapter.SampleSeconds);

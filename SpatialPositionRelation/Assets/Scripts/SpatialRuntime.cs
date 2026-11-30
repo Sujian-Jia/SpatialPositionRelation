@@ -89,7 +89,19 @@ public abstract class SpatialSimulationBase : MonoBehaviour
         try
         {
             if (forecast == null)
-                forecast = new SpatialOcclusionForecast(dynamics, station, visitor, sunDirection, ApplySolarTracking);
+            {
+                SpatialOrbit orbit = state.orbit ?? new SpatialOrbit();
+                double orbitStartSec = simulationSeconds;
+                double nativeStartSec = dynamics.TimeSec;
+                double orbitSecondsPerNativeSecond = Math.Max(0, orbit.timeScale) / state.dynamicsSpeed;
+                (Vector3, bool) ForecastSun(double nativeTime)
+                {
+                    float orbitTime = (float)(orbitStartSec + (nativeTime - nativeStartSec) * orbitSecondsPerNativeSecond);
+                    EvaluateSolarGeometry(orbitTime, orbit, out Vector3 direction, out _, out bool shadow);
+                    return (direction, shadow);
+                }
+                forecast = new SpatialOcclusionForecast(dynamics, station, visitor, ForecastSun, ApplySolarTracking);
+            }
             forecast.Work(12, EvaluateForecastOcclusion);
         }
         catch (Exception exception)
@@ -101,17 +113,19 @@ public abstract class SpatialSimulationBase : MonoBehaviour
     }
 
     private static Vector2Int EvaluateForecastOcclusion(SpatialSensorView view,
-        SpatialCraftAssembly station, SpatialCraftAssembly visitor)
+        SpatialCraftAssembly station, SpatialCraftAssembly visitor, out float nearestBlockerM, out float angleDeg)
     {
-        ResolveSensorTarget(view.configuration, visitor, station,
+        SpatialCraftAssembly target = ResolveSensorTarget(view.configuration, visitor, station,
             out Transform feature, out Renderer[] renderers, out _, out bool surface, out Transform ignore);
         Vector3[] points = surface ? TargetCraftSurfaceSamplePoints(renderers, feature, view.transform.position)
-            : TargetSamplePoints(feature, TargetHalfSpan(view.configuration, feature, visitor));
-        return view.CountOcclusion(points, ignore);
+            : TargetSamplePoints(feature, TargetHalfSpan(view.configuration, feature, target));
+        return view.ForecastOcclusion(points, ignore, out nearestBlockerM, out angleDeg);
     }
 
     private static bool SameOcclusionConfiguration(SpatialStateMessage a, SpatialStateMessage b)
     {
+        if ((b.orbit?.timeScale ?? 0) > 0 &&
+            (a.dynamicsSpeed != b.dynamicsSpeed || (!a.demoDocking && b.demoDocking))) return false;
         if (a.demoRunId != b.demoRunId || a.manualSolarDiagnostic != b.manualSolarDiagnostic ||
             a.manualSolarRole != b.manualSolarRole || a.solarArrayDeg != b.solarArrayDeg) return false;
         var left = a.sensors ?? Array.Empty<SpatialSensorConfig>();
@@ -146,6 +160,21 @@ public abstract class SpatialSimulationBase : MonoBehaviour
         UpdateSolarGeometry(0);
         SetSunVisuals(false);
         ApplyState();
+        try
+        {
+            var edges = new SpatialOcclusionEdges();
+            if (TryGetActiveCraft(out var visitor, out var station))
+            {
+                edges.AddLiveCraft(station);
+                edges.AddLiveCraft(visitor);
+                edges.Seal();
+                foreach (SpatialSensorView view in sensorViews) view.OcclusionEdges = edges;
+            }
+        }
+        catch (InvalidOperationException exception)
+        {
+            Debug.LogError("遮挡角不可用：" + exception.Message);
+        }
         Debug.Log("SPATIAL_SCENE_READY utc=" + DateTime.UtcNow.ToString("o", CultureInfo.InvariantCulture));
     }
 
@@ -180,7 +209,10 @@ public abstract class SpatialSimulationBase : MonoBehaviour
         if (dynamics != null && dynamicsError == null && state.demoDocking)
         {
             try {
-                if (dynamics.Advance(Time.unscaledDeltaTime, state.dynamicsSpeed)) dynamics.Apply();
+                int stopAtStep = SpatialDynamicsAdapter.TotalSteps;
+                if (state.demoRunId > 0 && state.demoRunId <= auditStopSteps.Length)
+                    stopAtStep = auditStopSteps[state.demoRunId - 1];
+                if (dynamics.Advance(Time.unscaledDeltaTime, state.dynamicsSpeed, stopAtStep)) dynamics.Apply();
             }
             catch (Exception exception) {
                 dynamicsError = "7DOF 运行中断：" + exception.Message;
@@ -314,7 +346,11 @@ public abstract class SpatialSimulationBase : MonoBehaviour
         }
         else
         {
-            try { reply.pngBase64 = Convert.ToBase64String(RenderSensorPng(sensor)); }
+            try
+            {
+                reply.pngBase64 = Convert.ToBase64String(RenderSensorPng(sensor));
+                if (auditSensorBatch) reply.opticalCoverage = AuditOpticalCoverage(sensor);
+            }
             catch (Exception exception)
             {
                 Debug.LogException(exception);
@@ -322,6 +358,60 @@ public abstract class SpatialSimulationBase : MonoBehaviour
             }
         }
         tcpBridge?.SendJson(JsonUtility.ToJson(reply));
+    }
+
+    // Sample the cone's elliptical cross-section. Count only the first collider in each direction.
+    // This capture diagnostic is independent of the marker, projected area, and forecast calculations.
+    private SpatialOpticalCoverage AuditOpticalCoverage(SpatialSensorView view)
+    {
+        const int halfGrid = 12;
+        Camera camera = view.sensorCamera;
+        Transform optics = camera.transform;
+        var coverage = new SpatialOpticalCoverage {
+            nativeTimeSec = dynamics?.TimeSec ?? 0, centerM = optics.position, axis = optics.forward,
+            horizontalHalfAngleDeg = view.configuration.horizontalFovDeg * 0.5f,
+            verticalHalfAngleDeg = view.configuration.verticalFovDeg * 0.5f,
+            nearClipM = camera.nearClipPlane, farClipM = camera.farClipPlane
+        };
+        float h = Mathf.Tan(coverage.horizontalHalfAngleDeg * Mathf.Deg2Rad);
+        float v = Mathf.Tan(coverage.verticalHalfAngleDeg * Mathf.Deg2Rad);
+        var parts = new SortedDictionary<string, SpatialOpticalPart>(StringComparer.Ordinal);
+        Physics.SyncTransforms();
+        for (int x = -halfGrid; x <= halfGrid; ++x)
+        for (int y = -halfGrid; y <= halfGrid; ++y)
+        {
+            if (x * x + y * y > halfGrid * halfGrid) continue;
+            ++coverage.rays;
+            Vector3 direction = (optics.forward + optics.right * (h * x / halfGrid)
+                                                + optics.up * (v * y / halfGrid)).normalized;
+            // The clip distances are measured along the optical axis, not along the oblique ray.
+            float cosine = Vector3.Dot(direction, optics.forward);
+            Vector3 origin = optics.position + direction * (camera.nearClipPlane / cosine);
+            float length = (camera.farClipPlane - camera.nearClipPlane) / cosine;
+            if (!Physics.Raycast(origin, direction, out RaycastHit hit, length,
+                                 camera.cullingMask & Physics.DefaultRaycastLayers, QueryTriggerInteraction.Ignore))
+            {
+                ++coverage.noHit;
+                continue;
+            }
+            var id = hit.collider.GetComponentInParent<SpatialOccluderIdentity>();
+            if (id == null || string.IsNullOrEmpty(id.partId))
+            {
+                ++coverage.unidentified;
+                continue;
+            }
+            var craftOwner = id.GetComponentInParent<SpatialCraftAssembly>();
+            string owner = craftOwner != null ? craftOwner.craftId : "";
+            string key = owner + ":" + id.partId;
+            if (!parts.TryGetValue(key, out SpatialOpticalPart part))
+            {
+                part = new SpatialOpticalPart { ownerCraftId = owner, partId = id.partId, displayName = id.displayName };
+                parts.Add(key, part);
+            }
+            ++part.rays;
+        }
+        coverage.firstHits = new List<SpatialOpticalPart>(parts.Values).ToArray();
+        return coverage;
     }
 
     /// <summary>
@@ -390,7 +480,8 @@ public abstract class SpatialSimulationBase : MonoBehaviour
                 : config.mount == "ArmElbow" ? chaser.armElbow : chaser.transform;
             bool surfacePosition = config.positionReference == "modelSurface";
             Transform installation = surfacePosition ? chaser.FindCameraInstallation(config.id) : null;
-            if (installation != null && installation.parent != mount) installation = null;
+            if (installation != null && installation.parent != mount
+                && !(mount == chaser.transform && installation.parent == chaser.referenceVisual)) installation = null;
             // 缺少该关节或模型安装点时停用这一机位，避免退回到无物理意义的根节点。
             if (mount == null || (surfacePosition && installation == null))
             {
@@ -523,6 +614,32 @@ public abstract class SpatialSimulationBase : MonoBehaviour
     /// 相对位置是追踪器世界位置减目标器世界位置，轨道位置另用千米；stateSeq 对应输入，seq 是 Unity 输出序号。
     /// 演示同时量对接口位置差和旋转夹角；时间距末点 0.001 秒内算到终点，判为对准还要求误差小于 0.01 米且小于 0.5°。
     /// </summary>
+    private readonly bool auditSensorBatch = Array.IndexOf(Environment.GetCommandLineArgs(), "-spatialAuditSensors") >= 0;
+    private readonly int[] auditStopSteps = ReadAuditStopSteps();
+
+    // Optional Player evidence collection: one native sample ceiling per demoRunId.
+    // Normal Qt playback never passes these two audit arguments.
+    private static int[] ReadAuditStopSteps()
+    {
+        string[] args = Environment.GetCommandLineArgs();
+        int option = Array.IndexOf(args, "-spatialAuditStopSteps");
+        if (option < 0 || Array.IndexOf(args, "-spatialAuditSensors") < 0)
+            return Array.Empty<int>();
+        if (option + 1 >= args.Length)
+            throw new ArgumentException("Expected comma-separated native sample steps");
+        string[] tokens = args[option + 1].Split(',');
+        var stops = new int[tokens.Length];
+        for (int i = 0; i < tokens.Length; i++)
+        {
+            if (!int.TryParse(tokens[i], NumberStyles.None, CultureInfo.InvariantCulture, out int step)
+                || step < SpatialDynamicsAdapter.SampleSteps || step > SpatialDynamicsAdapter.TotalSteps
+                || step % SpatialDynamicsAdapter.SampleSteps != 0)
+                throw new ArgumentException("Invalid native sample step: " + tokens[i]);
+            stops[i] = step;
+        }
+        return stops;
+    }
+
     private void PublishTelemetry()
     {
         if (!TryGetActiveCraft(out SpatialCraftAssembly activeTarget, out SpatialCraftAssembly activeChaser))
@@ -561,10 +678,15 @@ public abstract class SpatialSimulationBase : MonoBehaviour
             message.dockingPositionErrorM = (float)native.portDistanceM;
             message.dockingAngleErrorDeg = Quaternion.Angle(native.stationPort.rotation, native.visitorPort.rotation);
         }
-        List<SpatialSensorTelemetry> results = new List<SpatialSensorTelemetry>();
+        var timer = auditSensorBatch ? System.Diagnostics.Stopwatch.StartNew() : null;
+        var batch = new SpatialSensorRayBatch();
+        var plans = new List<SpatialSensorViewBase.Calculation>(sensorViews.Length);
+        var serial = auditSensorBatch ? new List<Func<SpatialSensorTelemetry>>(sensorViews.Length) : null;
+        double sharedMs = 0;
         foreach (SpatialSensorView view in sensorViews)
         {
             if (!view.gameObject.activeInHierarchy || view.transform == null) continue;
+            double startSharedMs = timer?.Elapsed.TotalMilliseconds ?? 0;
             SpatialSensorConfig sensorConfig = FindSensorConfig(view.sensorId);
             SpatialCraftAssembly sensorTarget = ResolveSensorTarget(sensorConfig, activeTarget, activeChaser,
                 out Transform targetFeature, out Renderer[] targetRenderers, out bool targetResolved,
@@ -572,15 +694,50 @@ public abstract class SpatialSimulationBase : MonoBehaviour
             Vector3[] points = useCraftSurfaceSamples
                 ? TargetCraftSurfaceSamplePoints(targetRenderers, targetFeature, view.transform.position)
                 : TargetSamplePoints(targetFeature, TargetHalfSpan(sensorConfig, targetFeature, sensorTarget));
-            view.latest = view.Calculate(targetFeature, points, sunDirection, earthShadow,
-                                         activeChaser.transform.rotation, message.seq, activeChaser.armJoints,
-                                         targetRenderers, sensorConfig?.targetId ?? "ACTIVE_TARGET",
-                                         sensorTarget.craftId, targetResolved, targetFeatureToIgnore,
-                                         useCraftSurfaceSamples ? "surface" : "marker");
-            if (native != null) forecast?.Fill(view.latest, native.timeSec);
-            results.Add(view.latest);
+            Quaternion bodyRotation = activeChaser.transform.rotation;
+            string targetId = sensorConfig?.targetId ?? "ACTIVE_TARGET";
+            string pointKind = useCraftSurfaceSamples ? "surface" : "marker";
+            sharedMs += (timer?.Elapsed.TotalMilliseconds ?? 0) - startSharedMs;
+            plans.Add(view.PrepareCalculation(batch, targetFeature, points, sunDirection, earthShadow,
+                bodyRotation, activeChaser.armJoints, targetRenderers, targetId,
+                sensorTarget.craftId, targetResolved, targetFeatureToIgnore, pointKind));
+            serial?.Add(() => view.Calculate(targetFeature, points, sunDirection, earthShadow,
+                bodyRotation, message.seq, activeChaser.armJoints, targetRenderers, targetId,
+                sensorTarget.craftId, targetResolved, targetFeatureToIgnore, pointKind));
         }
-        message.sensors = results.ToArray();
+        batch.Execute();
+        var results = new SpatialSensorTelemetry[plans.Count];
+        for (int i = 0; i < plans.Count; ++i) results[i] = plans[i].Finish();
+        if (timer != null)
+        {
+            double batchMs = timer.Elapsed.TotalMilliseconds;
+            timer.Restart();
+            var comparison = new SpatialSensorTelemetry[serial.Count];
+            for (int i = 0; i < serial.Count; ++i) comparison[i] = serial[i]();
+            double serialMs = timer.Elapsed.TotalMilliseconds + sharedMs;
+            bool equal = true;
+            for (int i = 0; i < results.Length; ++i)
+            {
+                string parallelJson = JsonUtility.ToJson(results[i]);
+                string serialJson = JsonUtility.ToJson(comparison[i]);
+                if (parallelJson == serialJson) continue;
+                equal = false;
+                Debug.LogError($"SPATIAL_BATCH_DIFF time={native?.timeSec:R} sensor={results[i].id} batch={parallelJson} serial={serialJson}");
+            }
+            Debug.Log(FormattableString.Invariant($"SPATIAL_BATCH_AUDIT time={native?.timeSec:R} seq={message.seq} sensorCount={plans.Count} rays={batch.Count} fallback={batch.FallbackCount} batchMs={batchMs:F4} serialMs={serialMs:F4} equal={equal}"));
+        }
+        for (int i = 0; i < plans.Count; ++i)
+        {
+            if (native != null)
+            {
+                forecast?.Fill(results[i], native.timeSec);
+                foreach (SpatialWarningCondition condition in results[i].warningConditions)
+                    condition.timeSec = (float)native.timeSec;
+            }
+            plans[i].view.CaptureFrustumTelemetry(results[i]);
+            plans[i].view.latest = results[i];
+        }
+        message.sensors = results;
         tcpBridge?.SendJson(JsonUtility.ToJson(message));
     }
 
@@ -766,10 +923,16 @@ public abstract class SpatialSimulationBase : MonoBehaviour
     /// </summary>
     private void UpdateSolarGeometry(float elapsedSeconds)
     {
-        SpatialOrbit orbit = state.orbit ?? new SpatialOrbit();
-        Vector3 sunEci = ComputeSunEci(elapsedSeconds, orbit);
-        sunDirection = new Vector3(sunEci.x, sunEci.z, sunEci.y).normalized;
+        EvaluateSolarGeometry(elapsedSeconds, state.orbit ?? new SpatialOrbit(),
+            out sunDirection, out orbitPositionKm, out earthShadow);
         if (sunLight != null) sunLight.transform.rotation = Quaternion.LookRotation(-sunDirection);
+    }
+
+    private static void EvaluateSolarGeometry(float elapsedSeconds, SpatialOrbit orbit,
+        out Vector3 direction, out Vector3 positionKm, out bool shadow)
+    {
+        Vector3 sunEci = ComputeSunEci(elapsedSeconds, orbit);
+        direction = new Vector3(sunEci.x, sunEci.z, sunEci.y).normalized;
 
         double altitude = Math.Max(100, orbit.altitudeKm);
         double semiMajor = EarthRadiusKm + altitude;
@@ -784,14 +947,14 @@ public abstract class SpatialSimulationBase : MonoBehaviour
         double omega = Radians(orbit.argPeriapsisDeg), raan = Radians(orbit.raanDeg), inclination = Radians(orbit.inclinationDeg);
         double cw = Math.Cos(omega), sw = Math.Sin(omega), co = Math.Cos(raan), so = Math.Sin(raan);
         double ci = Math.Cos(inclination), si = Math.Sin(inclination);
-        orbitPositionKm = new Vector3(
+        positionKm = new Vector3(
             (float)((co * cw - so * sw * ci) * x + (-co * sw - so * cw * ci) * y),
             (float)((so * cw + co * sw * ci) * x + (-so * sw + co * cw * ci) * y),
             (float)(sw * si * x + cw * si * y));
-        Vector3 orbitVector = orbitPositionKm;
+        Vector3 orbitVector = positionKm;
         float alongSun = Vector3.Dot(orbitVector, sunEci.normalized);
         Vector3 perpendicular = orbitVector - alongSun * sunEci.normalized;
-        earthShadow = alongSun < 0 && perpendicular.magnitude < EarthRadiusKm;
+        shadow = alongSun < 0 && perpendicular.magnitude < EarthRadiusKm;
     }
 
     private void SendError(string text)

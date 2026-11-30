@@ -20,16 +20,16 @@ public sealed class SpatialForecastPhysics : IDisposable
     private readonly string scenePrefix = "7DOF 背景碰撞 " + Guid.NewGuid().ToString("N") + " ";
     private readonly List<Island> islands = new List<Island>();
     private readonly Dictionary<Collider, Transform> original = new Dictionary<Collider, Transform>();
+    private readonly HashSet<Collider> identified = new HashSet<Collider>();
+    internal readonly SpatialOcclusionEdges Edges = new SpatialOcclusionEdges();
 
     public void AddCraft(SpatialCraftAssembly craft)
     {
-        var roots = new HashSet<Transform>(craft.solarHinges) { craft.transform };
-        if (craft.armLinkCarriers != null)
-            foreach (Transform link in craft.armLinkCarriers) roots.Add(link);
+        var roots = SpatialOcclusionEdges.MovingRoots(craft);
         var byRoot = new Dictionary<Transform, Island>();
         foreach (Collider source in craft.GetComponentsInChildren<Collider>())
         {
-            if (!source.enabled || source.isTrigger || source.GetComponentInParent<SpatialOccluderIdentity>() == null ||
+            if (!source.enabled || source.isTrigger ||
                 ((1 << source.gameObject.layer) & Physics.DefaultRaycastLayers) == 0) continue;
             Transform groupRoot = source.transform;
             while (!roots.Contains(groupRoot)) groupRoot = groupRoot.parent;
@@ -47,6 +47,11 @@ public sealed class SpatialForecastPhysics : IDisposable
             shape.transform.localScale = matrix.lossyScale;
             Collider collider = CopyCollider(source, shape);
             original.Add(collider, source.transform);
+            if (source.GetComponentInParent<SpatialOccluderIdentity>() != null)
+            {
+                identified.Add(collider);
+                Edges.Add(groupRoot, collider, source.transform, Matrix4x4.identity);
+            }
             source.enabled = false;
         }
     }
@@ -89,6 +94,7 @@ public sealed class SpatialForecastPhysics : IDisposable
 
     public void Seal()
     {
+        Edges.Seal();
         Physics.SyncTransforms();
         foreach (Island group in islands)
             foreach (GameObject root in group.Scene.GetRootGameObjects())
@@ -100,8 +106,10 @@ public sealed class SpatialForecastPhysics : IDisposable
             }
     }
 
-    public bool IsBlocked(Vector3 origin, Vector3 endpoint, Transform ignore)
+    public float FirstHitDistance(Vector3 origin, Vector3 endpoint, Transform ignore, bool sun)
     {
+        float closest = float.PositiveInfinity;
+        float worldLength = Vector3.Distance(origin, endpoint);
         foreach (Island group in islands)
         {
             Vector3 localOrigin = group.Moving.InverseTransformPoint(origin);
@@ -116,11 +124,20 @@ public sealed class SpatialForecastPhysics : IDisposable
                 Array.Resize(ref group.Hits, group.Hits.Length * 2);
             for (int i = 0; i < count; i++)
             {
-                Transform hit = original[group.Hits[i].collider];
-                if (ignore == null || (hit != ignore && !hit.IsChildOf(ignore))) return true;
+                RaycastHit hit = group.Hits[i];
+                float hitDistance = hit.distance * (worldLength / length);
+                if (sun)
+                {
+                    if (hitDistance > 0.05f) return hitDistance;
+                    continue;
+                }
+                if (!identified.Contains(hit.collider)) continue;
+                Transform part = original[hit.collider];
+                if (ignore != null && (part == ignore || part.IsChildOf(ignore))) continue;
+                closest = Mathf.Min(closest, hitDistance);
             }
         }
-        return false;
+        return closest;
     }
 
     public void Dispose()

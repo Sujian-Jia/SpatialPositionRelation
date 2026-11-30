@@ -26,8 +26,6 @@ public sealed class SpatialDynamicsAdapter : IDisposable
     [DllImport(Library, CallingConvention = CallingConvention.Cdecl)] private static extern IntPtr Spr7_Create();
     [DllImport(Library, CallingConvention = CallingConvention.Cdecl)] private static extern IntPtr Spr7_Clone(IntPtr session);
     [DllImport(Library, CallingConvention = CallingConvention.Cdecl)] private static extern void Spr7_Destroy(IntPtr session);
-    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
-    private static extern int Spr7_ReadCalibration(IntPtr session, [Out] double[] values, int count);
     [DllImport(Library, CallingConvention = CallingConvention.Cdecl)] private static extern int Spr7_Advance(IntPtr session, int maxSteps);
     [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
     private static extern int Spr7_Read(IntPtr session, [Out] double[] frame, int frameBytes);
@@ -39,38 +37,26 @@ public sealed class SpatialDynamicsAdapter : IDisposable
     private readonly SpatialCraftAssembly station;
     private readonly SpatialCraftAssembly visitor;
     private readonly Pose[] armPoses = new Pose[7];
-    private readonly Vector3[] restOffsets = new Vector3[7];
-    private readonly Vector3[] restScales = new Vector3[7];
-    private readonly Pose stationMount;
-    private readonly Vector3 visitorGrapple;
-
     public double TimeSec => frame[TimeIndex];
     public bool Finished => steps == TotalSteps;
     public float[] JointDegrees { get; } = new float[7];
 
     public SpatialDynamicsAdapter(SpatialCraftAssembly station, SpatialCraftAssembly visitor)
+        : this(station, visitor, forecastOnly: false) { }
+
+    private SpatialDynamicsAdapter(SpatialCraftAssembly station, SpatialCraftAssembly visitor, bool forecastOnly)
     {
         this.station = station;
         this.visitor = visitor;
+        if (forecastOnly) return;
         if (station.armJoints.Length != 7 || visitor.armJoints.Length != 7)
             throw new InvalidOperationException("参考装配缺少七关节绑定");
         if (Spr7_Abi() != 1) throw new InvalidOperationException("7DOF 接口版本不匹配");
         try
         {
             Reset();
-            var calibration = new double[31];
-            if (Spr7_ReadCalibration(session, calibration, calibration.Length) != 0)
-                throw new InvalidOperationException("7DOF 装配基准读取失败");
-            stationMount = ReadPose(calibration, 0);
-            visitorGrapple = Polar(calibration, 7);
-            for (int i = 0; i < restOffsets.Length; i++) restOffsets[i] = Polar(calibration, 10 + 3*i);
-            SetPose(station.transform, ReadPose(frame, Q));
-            SetPose(visitor.transform, ReadPose(frame, Q + 32));
-            AlignVisualPort(station, ReadPose(frame, StationPort), Vector3.right);
-            AlignVisualPort(visitor, ReadPose(frame, VisitorPort), Vector3.left);
             Physics.SyncTransforms();
-            SpatialArmCalibration.Register(station, visitor, stationMount, visitorGrapple, restOffsets);
-            for (int i = 0; i < restScales.Length; i++) restScales[i] = station.armLinkCarriers[i].localScale;
+            SpatialArmCalibration.BindReferenceAssembly(station, visitor);
             Apply();
         }
         catch
@@ -88,17 +74,7 @@ public sealed class SpatialDynamicsAdapter : IDisposable
         new SpatialArmPreview(station, camera, JointDegrees, Vector3.forward);
 
     public SpatialDynamicsAdapter ForForecastGeometry(SpatialCraftAssembly stationCopy, SpatialCraftAssembly visitorCopy)
-        => new SpatialDynamicsAdapter(this, stationCopy, visitorCopy);
-
-    private SpatialDynamicsAdapter(SpatialDynamicsAdapter source, SpatialCraftAssembly station, SpatialCraftAssembly visitor)
-    {
-        this.station = station;
-        this.visitor = visitor;
-        stationMount = source.stationMount;
-        visitorGrapple = source.visitorGrapple;
-        Array.Copy(source.restOffsets, restOffsets, restOffsets.Length);
-        Array.Copy(source.restScales, restScales, restScales.Length);
-    }
+        => new SpatialDynamicsAdapter(stationCopy, visitorCopy, forecastOnly: true);
 
     internal void ApplyForecastFrame(double[] sample)
     {
@@ -197,16 +173,17 @@ public sealed class SpatialDynamicsAdapter : IDisposable
         session = IntPtr.Zero;
     }
 
-    public bool Advance(double wallSeconds, double speed)
+    public bool Advance(double wallSeconds, double speed, int stopAtStep = TotalSteps)
     {
-        if (Finished || speed <= 0) return false;
+        if (steps >= stopAtStep || Finished || speed <= 0) return false;
         pendingSeconds += wallSeconds * speed;
         // Leave work for rendering and input on slower machines. Retain any time debt.
         long started = Stopwatch.GetTimestamp();
         bool newFrame = false;
-        while (pendingSeconds + 1e-12 >= Step && !Finished)
+        while (pendingSeconds + 1e-12 >= Step && steps < stopAtStep && !Finished)
         {
-            int budget = (int)Math.Min(SampleSteps, Math.Floor((pendingSeconds + 1e-12) / Step));
+            int budget = (int)Math.Min(Math.Min(SampleSteps, stopAtStep - steps),
+                Math.Floor((pendingSeconds + 1e-12) / Step));
             int actual = Spr7_Advance(session, budget);
             if (actual <= 0) throw new InvalidOperationException("7DOF 推进失败");
             steps += actual;
@@ -240,17 +217,6 @@ public sealed class SpatialDynamicsAdapter : IDisposable
     private static Pose ReadPose(double[] values, int i) => new Pose(Polar(values, i), Rotation(values, i + 3));
     private static void SetPose(Transform transform, Pose pose) => transform.SetPositionAndRotation(pose.position, pose.rotation);
 
-    private static void AlignVisualPort(SpatialCraftAssembly assembly, Pose port, Vector3 outward)
-    {
-        Transform model = assembly.referenceVisual;
-        Transform face = assembly.demoDockPort;
-        if (model == null || face == null) throw new InvalidOperationException("参考装配缺少舱体端面");
-        Vector3 native = assembly.transform.InverseTransformPoint(port.position);
-        model.localPosition += native - face.localPosition;
-        face.localPosition = native;
-        face.localRotation = Quaternion.LookRotation(outward, Vector3.up);
-    }
-
     public void Apply()
     {
         SetPose(station.transform, ReadPose(frame, Q));
@@ -261,22 +227,6 @@ public sealed class SpatialDynamicsAdapter : IDisposable
         {
             armPoses[i] = ReadPose(frame, JointFrames + i * 7);
             SetPose(station.armJoints[i], armPoses[i]);
-        }
-        Pose tool = ReadPose(frame, Tool);
-        SetPose(station.armTool, tool);
-        // Only the two FE members deform. Their authoritative distal locations are the
-        // following native joint origins, already including the C++ flexible tip deflection.
-        for (int i = 3; i <= 4; i++)
-        {
-            Vector3 chord = Quaternion.Inverse(armPoses[i].rotation) * (armPoses[i+1].position - armPoses[i].position);
-            Transform carrier = station.armLinkCarriers[i];
-            Vector3 rest = restOffsets[i].normalized;
-            Vector3 current = chord.normalized;
-            Vector3 cross = Vector3.Cross(rest, current);
-            var bend = new Quaternion(cross.x, cross.y, cross.z, 1 + Vector3.Dot(rest, current));
-            carrier.localRotation = bend.normalized * SpatialArmCalibration.NativeChordBasis(restOffsets[i]);
-            carrier.localScale = new Vector3(restScales[i].x, restScales[i].y,
-                restScales[i].z * chord.magnitude / restOffsets[i].magnitude);
         }
     }
 
@@ -292,7 +242,8 @@ public sealed class SpatialDynamicsAdapter : IDisposable
             stationPortVelocity = Polar(frame, StationPortVelocity), visitorPortVelocity = Polar(frame, VisitorPortVelocity),
             stationCenterVelocity = Polar(frame, U), visitorCenterVelocity = Polar(frame, U + 31),
             tool = ReadPose(frame, Tool), grapple = Polar(frame, Grapple),
-            appliedTool = new Pose(station.armTool.position, station.armTool.rotation),
+            // The reference tool child has a fixed half-turn about local X.
+            appliedTool = new Pose(station.gripperDatum.position, station.gripperDatum.rotation * Quaternion.AngleAxis(180f, Vector3.right)),
             appliedGripper = station.gripperDatum.position, appliedGrapple = visitor.grappleDatum.position,
             basePivot = station.armBasePivot.position, baseFoot = station.armBaseFoot.position,
             baseSeat = station.armBaseSeat.position, grappleFoot = visitor.grappleFoot.position, grappleSeat = visitor.grappleSeat.position,
@@ -304,8 +255,8 @@ public sealed class SpatialDynamicsAdapter : IDisposable
         for (int i = 0; i < armPoses.Length; i++)
         {
             result.appliedJointFrames[i] = new Pose(station.armJoints[i].position, station.armJoints[i].rotation);
-            result.linkStarts[i] = station.armLinkSeats[i].position;
-            result.linkEnds[i] = station.armLinkTips[i].position;
+            result.linkStarts[i] = station.armSourceMeshes[i].TransformPoint(station.armSourceNear[i]);
+            result.linkEnds[i] = station.armSourceMeshes[i].TransformPoint(station.armSourceFar[i]);
         }
         Array.Copy(frame, Q + 7, result.jointAnglesRad, 0, 7);
         Array.Copy(frame, Events, result.eventTimesSec, 0, 6);

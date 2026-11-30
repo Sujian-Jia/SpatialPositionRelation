@@ -4,10 +4,10 @@ import ctypes as c
 from itertools import zip_longest
 import json
 import math
+import re
 import sys
 
 build = Path(sys.argv[1]).resolve()
-reference = Path(sys.argv[2]).resolve()
 
 def rows(path):
     with path.open(encoding='utf-8-sig', newline='') as stream:
@@ -17,7 +17,7 @@ def rows(path):
 def compare_cli(scenario, count):
     maximum = {}
     for index, (actual, expected) in enumerate(zip_longest(
-            rows(build / f'{scenario}-overlay.csv'), rows(reference / f'results_{scenario}_composite.csv'))):
+            rows(build / f'{scenario}-overlay.csv'), rows(build / f'{scenario}-original.csv'))):
         assert actual and expected, (scenario, index, 'frame count')
         assert abs(actual['t'] - expected['t']) < 1e-9 and actual['mode'] == expected['mode'], (scenario, index, actual['mode'], expected['mode'])
         for field in actual:
@@ -52,13 +52,21 @@ def compare_session():
     events = []
     mode_drift = []
     closure = dict(port_position=0., port_speed=0., center_speed_difference=0.)
+    original_closure = dict.fromkeys(closure, 0.)
     snapshots = {}
     fork = None
     fork_frame = Frame()
     fork_matches = 0
     preadvanced = False
+    native_log = (build / 'arm-original.log').read_bytes()
+    native_log = native_log.decode('utf-16' if native_log.startswith(b'\xff\xfe') else 'utf-8-sig')
+    native_events = {name: float(value) for name, value in re.findall(r'(\w+)=(-?[\d.]+)', native_log)}
+    # Fork at the sample immediately before native capture, partway into that step batch.
+    capture_sample = math.floor(native_events['firstArmCapture'] / .02)
+    mid_batch = min(7, max(1, round(native_events['firstArmCapture'] / .001) - capture_sample * 20 - 1))
+    assert lib.Spr7_Advance(session, 0) == -1
     try:
-        for index, expected in enumerate(rows(reference / 'results_arm_composite.csv')):
+        for index, expected in enumerate(rows(build / 'arm-original.csv')):
             if index and not preadvanced:
                 # Variable batch sizes exercise paused / resumed scheduling at a sample boundary.
                 steps = 0
@@ -69,18 +77,18 @@ def compare_session():
                 assert steps == 20
             preadvanced = False
             assert lib.Spr7_Read(session, c.byref(frame), c.sizeof(frame)) == 0
-            if index == 335:  # 6.700 s, before the capture transition during contact
-                assert lib.Spr7_Advance(session, 7) == 7
+            if index == capture_sample:
+                assert lib.Spr7_Advance(session, mid_batch) == mid_batch
                 fork = lib.Spr7_Clone(session)
                 assert fork and lib.Spr7_Read(fork, c.byref(fork_frame), c.sizeof(fork_frame)) == -1
-                # Run only the fork first. Advancing it must leave the original at step 6707.
-                assert lib.Spr7_Advance(fork, 20) == 13
+                # Run only the fork first. Advancing it must leave the original at the same partial step.
+                assert lib.Spr7_Advance(fork, 20) == 20 - mid_batch
                 assert lib.Spr7_Read(session, c.byref(fork_frame), c.sizeof(fork_frame)) == -1
-                assert lib.Spr7_Advance(session, 20) == 13
+                assert lib.Spr7_Advance(session, 20) == 20 - mid_batch
                 assert lib.Spr7_Read(session, c.byref(fork_frame), c.sizeof(fork_frame)) == 0
                 preadvanced = True
-            if index >= 336:
-                if index > 336:
+            if index > capture_sample:
+                if index > capture_sample + 1:
                     assert lib.Spr7_Advance(fork, 20) == 20
                 assert lib.Spr7_Read(fork, c.byref(fork_frame), c.sizeof(fork_frame)) == 0
                 assert bytes(fork_frame) == bytes(frame), ('clone diverged', index)
@@ -102,17 +110,21 @@ def compare_session():
                 closure['port_position'] = max(closure['port_position'], math.dist(frame.station[:3], frame.visitor[:3]))
                 closure['port_speed'] = max(closure['port_speed'], math.dist(frame.station_vel, frame.visitor_vel))
                 closure['center_speed_difference'] = max(closure['center_speed_difference'], math.dist(frame.u[:3], frame.u[31:34]))
+                original_closure['port_position'] = max(original_closure['port_position'], expected['port_position_error'])
+                original_closure['port_speed'] = max(original_closure['port_speed'], expected['port_speed'])
+                original_closure['center_speed_difference'] = max(original_closure['center_speed_difference'],
+                    math.dist([expected[f'u{i}'] for i in range(3)], [expected[f'u{i}'] for i in range(31, 34)]))
             if list(frame.events) != events:
                 events = list(frame.events)
                 snapshots[str(frame.time)] = dict(events=events, mode=frame.mode, tool=list(frame.tool), joints=list(frame.q[7:14]), port_distance=frame.port_distance)
         assert index + 1 == 4001 and lib.Spr7_Advance(session, 20) == 0
-        assert fork_matches == 3665
+        assert fork_matches == index - capture_sample
         assert lib.Spr7_Advance(fork, 20) == 0
     finally:
         if fork:
             lib.Spr7_Destroy(fork)
         lib.Spr7_Destroy(session)
-    return dict(clone_bit_identical_frames=fork_matches, frames=index+1, maximum=maximum, events=events, mode_drift=mode_drift, closure=closure, snapshots=snapshots)
+    return dict(clone_bit_identical_frames=fork_matches, frames=index+1, maximum=maximum, events=events, mode_drift=mode_drift, closure=closure, original_closure=original_closure, native_events=native_events, snapshots=snapshots)
 
 report = {'session': compare_session()}
 for scenario, count in [('arm', 4001), ('station', 1801)]:
@@ -120,11 +132,17 @@ for scenario, count in [('arm', 4001), ('station', 1801)]:
 (build / 'regression.json').write_text(json.dumps(report, indent=2) + '\n', encoding='utf-8')
 assert not report['session']['mode_drift'], report['session']['mode_drift']
 assert all(delta < 1e-8 for delta in report['session']['maximum'].values())
-assert all(abs(a - b) < 1e-8 for a, b in zip(report['session']['events'],
-    [5.102, 6.717, 52.261, 58.001, 58.002, 64.004]))
-closure = report['session']['closure']
+session = report['session']
+events = session['events']
+original = session['native_events']
+for i, name in [(0, 'armFirstContact'), (1, 'firstArmCapture'), (2, 'stationFirstContact'),
+                (4, 'stationLock'), (5, 'release')]:
+    assert abs(events[i] - original[name]) < 1e-8, (name, events[i], original[name])
+assert original['lockSignalTime'] <= events[3] <= events[4]
+closure = session['closure']
 assert closure['port_position'] < 1e-12 and closure['port_speed'] < 1e-12
-assert abs(closure['center_speed_difference'] - 0.00906495495023076) < 1e-8
+for name, expected in session['original_closure'].items():
+    assert abs(closure[name] - expected) < 1e-8, (name, closure[name], expected)
 assert all(delta < 1e-7 for scenario in ('arm', 'station') for delta in report[scenario].values())
 print(json.dumps({key: (value if key == 'session' else dict(list(value.items())[:8])) for key, value in report.items() if key != 'session'} | {key: value for key, value in report['session'].items() if key != 'snapshots'}, indent=2))
 

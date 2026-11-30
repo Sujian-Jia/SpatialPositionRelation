@@ -4,11 +4,7 @@
 
 ## 原生工况与基线
 
-本机 Windows Release 无 `--scenario` 时实测输出 `DONE station`，与 `main.cpp` 的默认值一致。`README_本次最新版_单航天器组合体锁紧.md` 中称默认 `arm` 的段落和源码、可执行程序有出入。`运行_arm.bat` 已显式传入 `--scenario arm`。建议集成入口明确选择 `ArmCapture` 与 `RigidComposite`，保留 CLI 现有默认行为。基线复验命令如下，输出应写到独立证据目录。
-
-```powershell
-& 'D:\Project\261121SpatialPositionRelation\7DOF_masscenter_real_constraint\bin\x64\Release\dynamicsModeling.exe' --scenario arm --lock-model composite --dt 0.001 --output-step 0.02 --duration 80 --csv arm.csv --quiet
-```
+本机 Windows Release 无 `--scenario` 时实测输出 `DONE station`，与 `main.cpp` 的默认值一致。`README_本次最新版_单航天器组合体锁紧.md` 中称默认 `arm` 的段落和源码、可执行程序有出入。`运行_arm.bat` 已显式传入 `--scenario arm`。建议集成入口明确选择 `ArmCapture` 与 `RigidComposite`，保留 CLI 现有默认行为。历史基线取样显式传入 `--scenario arm --lock-model composite --dt 0.001 --output-step 0.02 --duration 80`。当期结果保留在下表。现行模块及运行命令见 [构建与接口](7DOF_构建与接口.md)。
 
 | 项目 | 独立 Windows Release 实测 |
 | --- | --- |
@@ -58,4 +54,4 @@
 - 调度使用 Unity 实际经过时间做累加，传入 C++ 的每步物理步长固定 0.001 s。每 20 步记录一次全量状态，事件在 native 内逐步留存，UI 渲染可插值。原 CLI 的浮点输出边界有 `min(dt, nextOutput−t)`，且释放条件有连续时间比较。后续须比对严格固定步的调度是否改变事件步号和原始状态，发现漂移先报告。暂停、复位和倍速须保留同一积分时序，不能用 CSV 回放代替运算。
 - 适配后状态注入现有 `SpatialSimulationBase` 的场景状态应用路径，敏感器计算、遮挡、照度与传输继续使用原模块。绑定通过固定射线和姿态扰动验极性，记录原生输出、应用后的 Unity Transform、对接口约束和 Qt 展示。将 80 s 基线、源与产物哈希、短/全程回归加入正式构建流程，保留现有结果接口和资源绑定。
 
-源码证据位置为 `7DOF_masscenter_real_constraint/main.cpp`（CLI、初态和会话驱动）、`Controller.cpp`（谁主动接近、锁紧和抓捕请求）、`DockingDynamics.cpp` 的 `GeometryAt`、`ArmTool`、`ReadPortReferenceMotion`（几何和参考系）、`Parameters.cpp`（臂各段标定，含柔性模型）、`DockingCAPI.h`（C ABI）、`SpatialPositionRelation/Assets/Scripts/SpatialRuntime.cs` 的 `ApplyState` 和 `ApplyTrajectoryPose`（旧输入链）、`SpatialSceneBuilder.cs`（参考装配和演示端口），以及 `Spatial_Qt/SpatialPositionRelation/mainwindowstate.cpp`（Qt 发出旧输入）。
+源码证据位置为 `retired-dynamics-baseline-v6/main.cpp`（CLI、初态和会话驱动）、`Controller.cpp`（谁主动接近、锁紧和抓捕请求）、`DockingDynamics.cpp` 的 `GeometryAt`、`ArmTool`、`ReadPortReferenceMotion`（几何和参考系）、`Parameters.cpp`（臂各段标定，含柔性模型）、`DockingCAPI.h`（C ABI）、`SpatialPositionRelation/Assets/Scripts/SpatialRuntime.cs` 的 `ApplyState` 和 `ApplyTrajectoryPose`（旧输入链）、`SpatialSceneBuilder.cs`（参考装配和演示端口），以及 `Spatial_Qt/SpatialPositionRelation/mainwindowstate.cpp`（Qt 发出旧输入）。

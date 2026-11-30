@@ -1,8 +1,8 @@
 param([switch]$Verify)
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
-$original = Join-Path $root '7DOF_masscenter_real_constraint'
-$build = Join-Path $root 'Spatial_Qt/SpatialPositionRelation/build/native7dof'
+$original = Join-Path $root 'multibody_dynamics_7DOF'
+$build = Join-Path $root 'Spatial_Qt/SpatialPositionRelation/build/native7dof-axis'
 $stage = Join-Path $build 'source'
 $cmake = 'D:/Software/QT/Tools/CMake_64/bin/cmake.exe'
 New-Item -ItemType Directory -Force $stage | Out-Null
@@ -26,6 +26,11 @@ if ($LASTEXITCODE -ne 0) { throw 'Native CMake configuration failed.' }
 & $cmake --build $binary --config Release --parallel 4
 if ($LASTEXITCODE -ne 0) { throw 'Native Release build failed.' }
 if ($Verify) {
+    $baseline = Join-Path $build 'baseline'
+    & $cmake -G 'MinGW Makefiles' -DCMAKE_BUILD_TYPE=Release -S $original -B $baseline
+    if ($LASTEXITCODE -ne 0) { throw 'Unmodified native baseline configuration failed.' }
+    & $cmake --build $baseline --config Release --parallel 4
+    if ($LASTEXITCODE -ne 0) { throw 'Unmodified native baseline build failed.' }
     Push-Location $build
     try {
         & (Join-Path $binary 'spr7_cli.exe') --self-test *> 'cli-self-test.log'
@@ -33,10 +38,12 @@ if ($Verify) {
             throw 'Native Release self-test failed. See cli-self-test.log.'
         }
         foreach ($scenario in @('arm', 'station')) {
-            & (Join-Path $binary 'spr7_cli.exe') --scenario $scenario --lock-model composite --csv "$scenario-overlay.csv" *> "$scenario-overlay.log"
+            & (Join-Path $baseline 'dynamicsModeling.exe') --scenario $scenario --lock-model composite --csv "$scenario-original.csv" --quiet *> "$scenario-original.log"
+            if ($LASTEXITCODE -ne 0) { throw "Unmodified native baseline failed for $scenario." }
+            & (Join-Path $binary 'spr7_cli.exe') --scenario $scenario --lock-model composite --csv "$scenario-overlay.csv" --quiet *> "$scenario-overlay.log"
             if ($LASTEXITCODE -ne 0) { throw "Native regression failed for $scenario." }
         }
-        & py -3 (Join-Path $PSScriptRoot 'regression.py') $build (Join-Path $original 'validation/composite')
+        & py -3 (Join-Path $PSScriptRoot 'regression.py') $build
         if ($LASTEXITCODE -ne 0) { throw 'Native baseline comparison failed. See regression.json.' }
     } finally { Pop-Location }
 }

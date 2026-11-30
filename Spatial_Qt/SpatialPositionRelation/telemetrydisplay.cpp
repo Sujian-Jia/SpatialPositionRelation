@@ -37,18 +37,23 @@ QString numeric(const QJsonValue &value, double scale = 1, int digits = 1)
 
 QStringList TelemetryDisplay::headers()
 {
-    return {"敏感器", "采样点入场", "当前遮挡", "未来预警 (s)", "可见点/总点数", "面积入场/可见 (%)",
-        "太阳入射 (°)", "直射受光 (%)", "遮挡来源", "建议"};
+    return {"仿真时刻 (s)", "敏感器 / 通道", "输出 / 预警类型", "实测值", "当前阈值", "方向建议", "数据来源",
+        "采样点入场", "当前遮挡", "预计遮挡区间 (s)", "可见点/总点数", "面积入场/可见 (%)",
+        "太阳入射 (°)", "直射受光 (%)", "遮挡来源"};
 }
 
 QStringList TelemetryDisplay::headerHelp()
 {
-    return {"己方航天器的敏感器", "仅判断目标采样点的几何入场。全部、部分、出场分别对应全部、部分、零个点落入视锥。",
-        "对入场点发出视线并判断是否被结构遮挡。", "演示轨迹上的预计遮挡时间段，单位为仿真秒。",
-        "入场且未被遮挡的点数 ÷ 全部目标点数。CRDS 使用对接标志采样，电视相机使用目标表面或指定特征采样。",
-        "目标估算投影面积比例。第一个值仅判断视场，第二个值扣除遮挡。",
-        "镜头入口朝外法线与指向太阳的方向之间的夹角。", "无遮挡且入口正对太阳为 100%。数值由入射余弦、太阳圆盘可见比例和地影共同决定。",
-        "按实际命中碰撞件及其航天器实例分组。己方为本行敏感器所属航天器。鼠标悬停可看完整列表。", "当前几何受光或遮挡的调整建议。"};
+    return {"多体动力学模块时钟。预测行显示本条件预计首次触发时刻。", "己方航天器的敏感器或通道。",
+        "逐项显示当前预警或离屏预测预警。普通遥测行保留主时间轴下的传感器量测。",
+        "光心至最近有效命中点的距离、到遮挡投影边缘的最小夹角，或归一化直射受光。",
+        "触发本条预警时采用的敏感器阈值。", "Unity 随条件返回的定性调整方向。",
+        "区分当前原生帧量测与同一动力学会话离屏预测。",
+        "全部、部分、出场分别对应全部、部分、零个采样点落入视锥。",
+        "对入场点发出视线，判断是否被结构遮挡。", "记录原生轨迹上的预计几何遮挡时间段。",
+        "入场且未被遮挡的点数和全部目标点数。", "第一个值仅判断视场，第二个值扣除遮挡。",
+        "镜头入口朝外法线与指向太阳的方向之间的夹角。", "无遮挡且入口正对太阳为 100%。",
+        "按实际命中碰撞件及其航天器实例分组。"};
 }
 
 // 按 Unity 给的 illuminationReason 字符串生成对应的悬停说明。
@@ -64,6 +69,24 @@ QString TelemetryDisplay::illuminationHelp(const QJsonObject &sensor)
     return {};
 }
 
+QStringList TelemetryDisplay::warningRow(const QJsonObject &condition, const QString &name, bool predicted)
+{
+    const QString kind = condition.value("kind").toString();
+    const bool light = kind == "illumination";
+    const bool distance = kind == "occlusionDistance";
+    if (!light && !distance && kind != "occlusionAngle") return {};
+    const QString category = light ? "严重光照" : distance ? "遮挡距离" : "遮挡角度";
+    const QString unit = light ? "%" : distance ? " m" : "°";
+    const double scale = light ? 100 : 1;
+    const int digits = distance ? 3 : 2;
+    return {numeric(condition.value("timeSec"), 1, 2), name,
+        (predicted ? QString("预测 · ") : QString("当前 · ")) + category,
+        numeric(condition.value("measured"), scale, digits) + unit,
+        (light ? QString("> ") : QString("< ")) + numeric(condition.value("threshold"), scale, digits) + unit,
+        condition.value("direction").toString(),
+        predicted ? "多体动力学同源离屏预测" : "多体动力学当前帧"};
+}
+
 // 把 Unity 给出的单传感器遥测字段格式化成表格的一行中文，不改变计算值。
 // visible/total 显示为点数比，面积和归一化光照比例乘 100 显示百分数；夹角保留角度字段原单位。
 // 字段不是 JSON 数值时显示“无数据”；预测字段还受 predicting 开关限制。
@@ -73,7 +96,7 @@ QStringList TelemetryDisplay::row(const QJsonObject &sensor, const QString &name
     const bool future = predicting && sensor.value("futureOcclusion").toBool();
     QString forecast = "—";
     if (future) {
-        forecast = QString("预警 %1–%2 s").arg(numeric(sensor.value("futureOcclusionStartSec")),
+        forecast = QString("%1–%2 s").arg(numeric(sensor.value("futureOcclusionStartSec")),
                                                numeric(sensor.value("futureOcclusionEndSec")));
     } else if (predicting && sensor.value("trajectoryForecastComplete").toBool()) {
         forecast = "至 80 s 无遮挡";
@@ -93,12 +116,14 @@ QStringList TelemetryDisplay::row(const QJsonObject &sensor, const QString &name
     }
     QString recommendation = sensor.value("recommendation").toString();
     if (!sensor.value("targetResolved").toBool(true)) recommendation.prepend("按当前目标计算 · ");
-    if (sensor.value("warning").toBool()) recommendation.prepend("光照告警 · ");
+    if (inFov > 0 && sensor.value("occlusionAngleAvailable").toBool())
+        recommendation += " · 遮挡角 " + numeric(sensor.value("occlusionAngleDeg"), 1, 2) + "°";
     const bool lightAvailable = sensor.value("illuminationAvailable").toBool(true);
-    return {name, fieldOfView, status == "FullyBlocked" ? "完全遮挡" : status == "PartiallyBlocked" ? "部分遮挡" : "—",
+    return {QString(), name, "当前遥测", QString(), QString(), recommendation, "多体动力学当前帧",
+        fieldOfView, status == "FullyBlocked" ? "完全遮挡" : status == "PartiallyBlocked" ? "部分遮挡" : "—",
         forecast,
         points, numeric(sensor.value("targetAreaInFovRatio"), 100, 0) + " / " + numeric(sensor.value("visibleTargetAreaRatio"), 100, 0),
         lightAvailable ? numeric(sensor.value("sunIncidenceDeg")) : "无数据",
         lightAvailable ? numeric(sensor.value("normalizedIllumination"), 100) : "无数据",
-        blockersText(sensor.value("blockers").toArray(), chaserCraftId), recommendation};
+        blockersText(sensor.value("blockers").toArray(), chaserCraftId)};
 }

@@ -194,7 +194,7 @@ public static class SpatialSceneBuilder
     /// <summary>
     /// 把一个飞行器预制体实例转成运行时可操控、可查询的飞行器。
     /// 太阳翼在各铰链的局部坐标中用包围盒最长轴作转轴、最短轴作初始法线，再将法线符号按机体前向统一。
-    /// 若找到舱体，演示口取包围盒的一个 X 端面，Y/Z 取中心；追踪器取 +X 端，其余取 −X 端。
+    /// 沿用 1126 装配的对接端面，目标器取 +X 端，服务器取 −X 端。
     /// </summary>
     private static SpatialCraftAssembly CreateCraft(string id, string displayName, string prefabPath)
     {
@@ -239,7 +239,7 @@ public static class SpatialSceneBuilder
         if (hull != null)
         {
             Bounds hullBounds = CalculateBoundsInParentSpace(hull.GetComponentsInChildren<Renderer>(true), root.transform);
-            bool approachSide = id == "SpaceStation";
+            bool approachSide = id == SpatialDynamicsAdapter.VisitorId;
             var port = new GameObject("演示对接基准_舱体端面").transform;
             port.SetParent(root.transform, false);
             port.localPosition = new Vector3(approachSide ? hullBounds.max.x : hullBounds.min.x, hullBounds.center.y, hullBounds.center.z);
@@ -272,9 +272,11 @@ public static class SpatialSceneBuilder
     {
         Physics.SyncTransforms();
         var installations = new List<Transform>();
-        AddCameraInstallation(installations, craft.transform, hull, null, "CRDS-PORT", 0.25f, 0);
-        AddCameraInstallation(installations, craft.transform, hull, null, "TV-DOCK-WIDE", 0, 0.18f);
-        AddCameraInstallation(installations, craft.transform, hull, null, "TV-DOCK-NARROW", 0, -0.18f);
+        // Docking optics keep their configured offsets in the active docking-face frame.
+        Transform hullFrame = craft.craftId == SpatialDynamicsAdapter.StationId ? craft.referenceVisual : craft.transform;
+        AddCameraInstallation(installations, craft.transform, hull, null, "CRDS-PORT", 0.65f, 0, hullFrame, craft.demoDockPort);
+        AddCameraInstallation(installations, craft.transform, hull, null, "TV-DOCK-WIDE", 0.72f, 0.32f, hullFrame, craft.demoDockPort);
+        AddCameraInstallation(installations, craft.transform, hull, null, "TV-DOCK-NARROW", 0.60f, -0.32f, hullFrame, craft.demoDockPort);
         AddCameraInstallation(installations, craft.armWrist, craft.armWrist, null, "TV-ARM-WRIST", 0, 0);
         AddCameraInstallation(installations, craft.armWrist, craft.armWrist, null, "TV-ARM-WRIST-B", 0.12f, 0);
         AddCameraInstallation(installations, craft.armElbow, craft.armElbow,
@@ -284,11 +286,12 @@ public static class SpatialSceneBuilder
 
     /// <summary>
     /// 在没有标定镜头节点的模型上，用从外朝内的射线寻找镜头安装基准。
-    /// 沿父物体的 +X 观察，筛掉未启用的碰撞体、触发器和指定下游关节子树；依次缩小横向偏移直到命中。
+    /// 从对接面外侧或关节的 +X 侧入射，筛掉未启用的碰撞体、触发器和指定下游关节子树。
     /// 找到后在命中点沿光轴向外留 2 毫米；没找到就不创建安装点，运行态可据此停用对应机位。
     /// </summary>
     private static void AddCameraInstallation(List<Transform> installations, Transform parent,
-        Transform geometry, Transform downstreamJoint, string id, float yOffsetM, float zOffsetM)
+        Transform geometry, Transform downstreamJoint, string id, float yOffsetM, float zOffsetM,
+        Transform attachment = null, Transform dockFace = null)
     {
         if (parent == null || geometry == null) return;
         Collider[] colliders = geometry.GetComponentsInChildren<Collider>(true)
@@ -297,9 +300,12 @@ public static class SpatialSceneBuilder
         if (colliders.Length == 0) return;
         Bounds bounds = colliders[0].bounds;
         foreach (Collider collider in colliders) bounds.Encapsulate(collider.bounds);
-        Vector3 forward = parent.right; // 默认光轴为安装基准 +X，采样自壳体外侧朝内。
+        Quaternion mountRotation = dockFace != null
+            ? dockFace.rotation * Quaternion.AngleAxis(-90f, Vector3.up)
+            : parent.rotation;
+        Vector3 forward = mountRotation * Vector3.right;
         float radius = bounds.extents.magnitude + 0.1f;
-        Vector3 offset = parent.up * yOffsetM + parent.forward * zOffsetM;
+        Vector3 offset = mountRotation * new Vector3(0, yOffsetM, zOffsetM);
         RaycastHit nearest = default;
         bool found = false;
         foreach (float scale in new[] { 1f, 0.65f, 0.35f, 0f })
@@ -321,7 +327,8 @@ public static class SpatialSceneBuilder
         }
         // 参考模型没有已标定的镜头节点。安装基准位于命中的外表面，沿光轴留 2 mm 入口间隙。
         Transform anchor = new GameObject(id).transform;
-        anchor.SetParent(parent, false);
+        anchor.SetParent(attachment != null ? attachment : parent, false);
+        anchor.rotation = mountRotation;
         anchor.position = nearest.point + forward * 0.002f;
         installations.Add(anchor);
         Debug.Log($"SPATIAL_CAMERA_INSTALLATION sensor={id} parent={parent.name} part={nearest.collider.name} "
@@ -333,8 +340,7 @@ public static class SpatialSceneBuilder
     /// 预制体是一份对象层级模板，InstantiatePrefab 把它放进场景成为实例；从模板加载失败会抛出异常。
     /// 模型先绕 Y 转 90°；最长包围盒边超过 0.001 才按 5.5/最长边同比缩放，再按缩放后的盒中心平移居中。
     /// </summary>
-    // The two long FBX meshes extend *out* from CAD nodes 3 and 4. The elbow actuator
-    // under node 5 provides the short elbow section when registered to the native 7-link sequence.
+    // Inspect each original link's end surfaces in its own mesh coordinates.
     private static void BakeArmMatingSurfaces(SpatialCraftAssembly assembly)
     {
         Transform[] cad = assembly.armJoints;
@@ -346,17 +352,14 @@ public static class SpatialSceneBuilder
             entities[i] = cad[i].GetComponentsInChildren<MeshFilter>(false).Single(filter =>
                 filter.sharedMesh != null && (next == null || !filter.transform.IsChildOf(next)));
         }
-        int[] meshIndex = { 0, 1, 4, 2, 3, 5, 6 };
-        int[] sourceEnd = { 0, 1, 4, 3, 4, 5, 6 };
         assembly.armSourceMeshes = new Transform[7];
         assembly.armSourceNear = new Vector3[7];
         assembly.armSourceFar = new Vector3[7];
         for (int i = 0; i < 7; i++)
         {
-            MeshFilter filter = entities[meshIndex[i]];
-            int end = sourceEnd[i];
-            Transform from = end == 0 ? cad[0].parent.parent : cad[end-1];
-            Vector3 chord = (cad[end].position - from.position).normalized;
+            MeshFilter filter = entities[i];
+            Transform from = cad[i];
+            Vector3 chord = i < 6 ? (cad[i+1].position - from.position).normalized : -from.forward;
             Vector3[] vertices = filter.sharedMesh.vertices;
             Vector3[] worldVertices = vertices.Select(filter.transform.TransformPoint).ToArray();
             float[] projections = worldVertices.Select(vertex => Vector3.Dot(vertex - from.position, chord)).ToArray();
@@ -371,8 +374,6 @@ public static class SpatialSceneBuilder
             }
             near /= nearCount;
             far /= farCount;
-            if (i == 6)
-                far = cad[6].GetComponentsInChildren<Transform>(true).Single(part => part.name == "夹爪").position;
             assembly.armSourceMeshes[i] = filter.transform;
             assembly.armSourceNear[i] = filter.transform.InverseTransformPoint(near);
             assembly.armSourceFar[i] = filter.transform.InverseTransformPoint(far);

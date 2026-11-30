@@ -68,6 +68,8 @@ public sealed class SpatialSensorConfig
     public float verticalFovDeg = 32;
     public bool warningEnabled;
     public float warningThreshold = 0.3f;
+    public float occlusionDistanceThresholdM;
+    public float occlusionAngleThresholdDeg;
     public string targetId = "ACTIVE_TARGET";
     public float sampleRadiusM = 0.35f;
 }
@@ -154,6 +156,7 @@ public sealed class SpatialSensorTelemetry
     public string installationPath;
     public float installationToCameraErrorM;
     public float frustumOriginErrorM;
+    public bool frustumVisible;
     public string targetId;
     public string targetCraftId;
     public bool targetResolved;
@@ -177,6 +180,12 @@ public sealed class SpatialSensorTelemetry
     public string[] sunBlockerIds = Array.Empty<string>();
     public float normalizedIllumination;
     public bool warning;
+    public bool occlusionDistanceAvailable;
+    public float occlusionDistanceM;
+    public bool occlusionAngleAvailable;
+    public float occlusionAngleDeg;
+    public SpatialWarningCondition[] warningConditions = Array.Empty<SpatialWarningCondition>();
+    public SpatialWarningCondition[] forecastWarningConditions = Array.Empty<SpatialWarningCondition>();
     public string recommendation;
     public bool trajectoryForecastAvailable, trajectoryForecastComplete;
     public float trajectoryForecastThroughSec;
@@ -297,6 +306,24 @@ public sealed class SpatialCaptureMessage
     public string sensorId;
     public string pngBase64;
     public string error;
+    public SpatialOpticalCoverage opticalCoverage;
+}
+
+[Serializable]
+public sealed class SpatialOpticalCoverage
+{
+    public double nativeTimeSec;
+    public Vector3 centerM, axis;
+    public float horizontalHalfAngleDeg, verticalHalfAngleDeg, nearClipM, farClipM;
+    public int rays, noHit, unidentified;
+    public SpatialOpticalPart[] firstHits;
+}
+
+[Serializable]
+public sealed class SpatialOpticalPart
+{
+    public string ownerCraftId, partId, displayName;
+    public int rays;
 }
 
 [Serializable]
@@ -314,3 +341,25 @@ public sealed class SpatialDynamicsTelemetry
 }
 
 
+
+[Serializable]
+public sealed class SpatialWarningCondition
+{
+    public string kind;
+    public float measured;
+    public float threshold;
+    public float timeSec;
+    public string direction;
+
+    internal static SpatialWarningCondition Distance(float distanceM, float thresholdM, float timeSec) =>
+        new SpatialWarningCondition { kind = "occlusionDistance", measured = distanceM, threshold = thresholdM,
+            timeSec = timeSec, direction = "将目标视线移向无遮挡侧，增加与遮挡件的间隔" };
+
+    internal static SpatialWarningCondition Angle(float angleDeg, float thresholdDeg, float timeSec) =>
+        new SpatialWarningCondition { kind = "occlusionAngle", measured = angleDeg, threshold = thresholdDeg,
+            timeSec = timeSec, direction = "将目标视线移离遮挡件投影，增大与轮廓边缘的夹角" };
+
+    internal static SpatialWarningCondition Illumination(float illumination, float threshold, float timeSec) =>
+        new SpatialWarningCondition { kind = "illumination", measured = illumination, threshold = threshold,
+            timeSec = timeSec, direction = "使敏感器光轴偏离太阳方向，减小直射受光" };
+}

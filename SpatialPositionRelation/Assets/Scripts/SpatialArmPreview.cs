@@ -27,23 +27,12 @@ internal sealed class SpatialArmPreview : IDisposable
         root = new GameObject("Arm overview preview");
         try
         {
-            for (int i = 0; i < joints.Length; i++)
-            {
-                Transform source = station.armJoints[i];
-                Transform joint = NewNode(i == 0 ? root.transform : joints[i - 1], "J" + (i + 1));
-                if (i == 0)
-                {
-                    joint.SetPositionAndRotation(source.position, source.rotation);
-                    joint.localScale = source.lossyScale;
-                }
-                else CopyLocal(source, joint);
-                joints[i] = joint;
-                seedRotations[i] = joint.localRotation;
-                CopyMeshTree(station.armLinkCarriers[i], joint);
-            }
-            Transform tool = NewNode(joints[6], "Tool");
-            tool.SetPositionAndRotation(station.armTool.position, station.armTool.rotation);
-            CopyMeshTree(station.gripperDatum, tool);
+            CopyMeshTree(station.armJoints[0], root.transform, station.armJoints);
+            Transform first = joints[0];
+            Transform source = station.armJoints[0];
+            first.SetPositionAndRotation(source.position, source.rotation);
+            first.localScale = source.lossyScale;
+            seedRotations[0] = first.localRotation;
             savedVisibility = new bool[originals.Count];
             Camera.onPreCull += BeginOverview;
             Camera.onPostRender += EndOverview;
@@ -85,11 +74,17 @@ internal sealed class SpatialArmPreview : IDisposable
         to.localScale = from.localScale;
     }
 
-    private void CopyMeshTree(Transform source, Transform parent)
+    private void CopyMeshTree(Transform source, Transform parent, Transform[] originalJoints)
     {
         if (!source.gameObject.activeInHierarchy) return;
         Transform copy = NewNode(parent, source.name);
         CopyLocal(source, copy);
+        int joint = Array.IndexOf(originalJoints, source);
+        if (joint >= 0)
+        {
+            joints[joint] = copy;
+            seedRotations[joint] = copy.localRotation;
+        }
         if (source.TryGetComponent(out MeshFilter filter) && filter.sharedMesh != null &&
             source.TryGetComponent(out MeshRenderer renderer) && renderer.enabled && !renderer.forceRenderingOff)
         {
@@ -99,7 +94,7 @@ internal sealed class SpatialArmPreview : IDisposable
             clone.shadowCastingMode = ShadowCastingMode.Off;
             originals.Add(renderer);
         }
-        foreach (Transform child in source) CopyMeshTree(child, copy);
+        foreach (Transform child in source) CopyMeshTree(child, copy, originalJoints);
     }
 
     // Hide the original meshes only while the overview camera draws. Sensor cameras and

@@ -2,7 +2,7 @@
 
 ## 结论
 
-**全部一致，沿用原工况。** 对照方向为 Unity → `7DOF_masscenter_real_constraint`。4,001 个采样帧的模式逐点一致，七轴角最大差 `2.02×10⁻¹² rad`。本轮对机械臂部分仅清理可见错误文案，保留基座、连杆、夹爪、捕获座及其映射。原交付目录零改动。实装几何适配继续使用上一轮验证过的参考装配。
+**全部一致，沿用原工况。** 对照方向为 Unity → `retired-dynamics-baseline-v6`。4,001 个采样帧的模式逐点一致，七轴角最大差 `2.02×10⁻¹² rad`。本轮对机械臂部分仅清理可见错误文案，保留基座、连杆、夹爪、捕获座及其映射。原交付目录零改动。实装几何适配继续使用上一轮验证过的参考装配。
 
 量测采用 Unity Play Mode 的生产 `SpatialDynamicsAdapter`、同一演示场景、原配置和生产对日函数。单步调用每个 20 ms 样本，避免普通 TCP 遥测间隔漏掉中间帧。独立运行交付的原始 Release exe，另用新分发包的真实 Windows Player 跑完整 TCP 回归。初次在 Edit Mode 测量时，Prefab Transform 没有按运行时方式重挂，量到了未标定网格；已排除该数据，以下均使用通过检查的 Play Mode 结果。
 
@@ -10,13 +10,13 @@
 
 | 项目 | 结论 | 最原始工程依据 | Unity 实施与数值证据 |
 | --- | --- | --- | --- |
-| 1 臂长 | 一致。七段标称长度合计 4.116200594 m。 | [`Parameters.cpp:120–123`](../../7DOF_masscenter_real_constraint/Parameters.cpp#L120) 的七项为相邻坐标原点偏移。每段长度取向量模，柔性段末端含模态位移。 | [`Spr7_ReadCalibration`](../Native7Dof/Spr7Api.cpp#L46) 直接读 `armOffsets`。[装配注册](../Assets/Scripts/SpatialArmCalibration.cs#L46) 复用参考网格并以端面间距登记静态显示比例。七段标称长度和实体端面距离见下表。 |
-| 2 初始角、零位、轴向 | 一致。初始角为 `[0.10, −0.18, 0.24, −0.14, 0.15, −0.10, 0.08] rad`。 | [`main.cpp:141–151`](../../7DOF_masscenter_real_constraint/main.cpp#L141) 在 arm 工况选 [`Controller.hpp:23`](../../7DOF_masscenter_real_constraint/Controller.hpp#L23) 的 `qCapture`。[`DockingDynamics.cpp:204–227`](../../7DOF_masscenter_real_constraint/DockingDynamics.cpp#L204) 对每轴施加局部 `+Z` 右手正转 `Rz(q)`；`q=0` 保留前序安装变换和 `armFixedRot`。 | [`SpatialDynamicsAdapter.cs:219–236`](../Assets/Scripts/SpatialDynamicsAdapter.cs#L219) 从 `q[7..13]` 读取弧度，仅 Qt 显示换成度。原生 Hamilton `(w,x,y,z)` 映射为 Unity `(-x,-y,z,w)`。极向量为 `(x,y,−z)`，旋转轴为 `(-x,-y,z)`。Unity 初态角七项逐个等于 CSV。 |
-| 3 固定端 | 一致。己方质心坐标 `(1,0,2)` m；Unity 本体系 `(1,0,−2)` m，逐帧局部量测最大差 0.358 μm。 | [`main.cpp:589–603`](../../7DOF_masscenter_real_constraint/main.cpp#L589) 给质心、两端口与挂点初值。原生位置 `rS + RS·armMount`，安装轴来自 `RS·armBaseRotation`，原安装轴局部 `+Z` 在己方原生本体系为 `(0,−1,0)`。见 [`Parameters.cpp:118–119`](../../7DOF_masscenter_real_constraint/Parameters.cpp#L118)。 | [`SpatialDynamicsAdapter.cs:60–74`](../Assets/Scripts/SpatialDynamicsAdapter.cs#L60) 读取 `armMount` 与安装四元数，[注册轴心](../Assets/Scripts/SpatialArmCalibration.cs#L22) 在己方质心根下直接设置同一位置及换基后的旋转。Unity 的 `+Z` 轴向量在此换基下仍为 `(0,−1,0)`。CAD 安装面与原生挂点分开登记。 |
-| 4 全程角曲线与相对运动 | 一致。4,001 帧角差 `≤2.02×10⁻¹² rad`。 端口距离差 `≤6.78×10⁻¹² m`，质心间距差 `≤6.80×10⁻¹² m`。 | [`DockingCAPI.h:38–47`](../../7DOF_masscenter_real_constraint/DockingCAPI.h#L38) 定义质心状态 `q39/u37`、端口距离及末端/抓捕点。归档 `results_arm_composite.csv`。 | [逐帧记录](../../归档/验收证据/20261127_算法核对与锥面/unity-all-samples.csv) · [机器对照与阶段关键帧](../../归档/验收证据/20261127_算法核对与锥面/algorithm-frame-comparison.json)。 |
-| 5 派生位姿 | 一致。关节、末端位姿源自原生 `GeometryAt`。 | [`DockingDynamics.cpp:204–230`](../../7DOF_masscenter_real_constraint/DockingDynamics.cpp#L204) 对柔性 4、5 段施加 `tipT/tipR`；[`DockingDynamics.cpp:258–272`](../../7DOF_masscenter_real_constraint/DockingDynamics.cpp#L258) 给捕获点、抓捕距离和工具位姿。 | [副本补丁](../Native7Dof/original.patch#L241) 读同一求解的 `g.parts`；[wrapper 输出](../Native7Dof/Spr7Api.cpp#L81) 逐帧输出关节与工具；[Adapter](../Assets/Scripts/SpatialDynamicsAdapter.cs#L249) 应用原生姿态，只用原生首尾点调整柔性网格展示。末端位置差 `≤0.127 μm`。 |
+| 1 臂长 | 一致。七段标称长度合计 4.116200594 m。 | [`Parameters.cpp:120–123`](../../归档/验收证据/第六轮/原算法快照/Parameters.cpp#L120) 的七项为相邻坐标原点偏移。每段长度取向量模，柔性段末端含模态位移。 | [`Spr7_ReadCalibration`](../Native7Dof/Spr7Api.cpp#L46) 直接读 `armOffsets`。[装配注册](../Assets/Scripts/SpatialArmCalibration.cs#L46) 复用参考网格并以端面间距登记静态显示比例。七段标称长度和实体端面距离见下表。 |
+| 2 初始角、零位、轴向 | 一致。初始角为 `[0.10, −0.18, 0.24, −0.14, 0.15, −0.10, 0.08] rad`。 | [`main.cpp:141–151`](../../归档/验收证据/第六轮/原算法快照/main.cpp#L141) 在 arm 工况选 [`Controller.hpp:23`](../../归档/验收证据/第六轮/原算法快照/Controller.hpp#L23) 的 `qCapture`。[`DockingDynamics.cpp:204–227`](../../归档/验收证据/第六轮/原算法快照/DockingDynamics.cpp#L204) 对每轴施加局部 `+Z` 右手正转 `Rz(q)`；`q=0` 保留前序安装变换和 `armFixedRot`。 | [`SpatialDynamicsAdapter.cs:219–236`](../Assets/Scripts/SpatialDynamicsAdapter.cs#L219) 从 `q[7..13]` 读取弧度，仅 Qt 显示换成度。原生 Hamilton `(w,x,y,z)` 映射为 Unity `(-x,-y,z,w)`。极向量为 `(x,y,−z)`，旋转轴为 `(-x,-y,z)`。Unity 初态角七项逐个等于 CSV。 |
+| 3 固定端 | 一致。己方质心坐标 `(1,0,2)` m；Unity 本体系 `(1,0,−2)` m，逐帧局部量测最大差 0.358 μm。 | [`main.cpp:589–603`](../../归档/验收证据/第六轮/原算法快照/main.cpp#L589) 给质心、两端口与挂点初值。原生位置 `rS + RS·armMount`，安装轴来自 `RS·armBaseRotation`，原安装轴局部 `+Z` 在己方原生本体系为 `(0,−1,0)`。见 [`Parameters.cpp:118–119`](../../归档/验收证据/第六轮/原算法快照/Parameters.cpp#L118)。 | [`SpatialDynamicsAdapter.cs:60–74`](../Assets/Scripts/SpatialDynamicsAdapter.cs#L60) 读取 `armMount` 与安装四元数，[注册轴心](../Assets/Scripts/SpatialArmCalibration.cs#L22) 在己方质心根下直接设置同一位置及换基后的旋转。Unity 的 `+Z` 轴向量在此换基下仍为 `(0,−1,0)`。CAD 安装面与原生挂点分开登记。 |
+| 4 全程角曲线与相对运动 | 一致。4,001 帧角差 `≤2.02×10⁻¹² rad`。 端口距离差 `≤6.78×10⁻¹² m`，质心间距差 `≤6.80×10⁻¹² m`。 | [`DockingCAPI.h:38–47`](../../归档/验收证据/第六轮/原算法快照/DockingCAPI.h#L38) 定义质心状态 `q39/u37`、端口距离及末端/抓捕点。归档 `results_arm_composite.csv`。 | [逐帧记录](../../归档/验收证据/20261127_算法核对与锥面/unity-all-samples.csv) · [机器对照与阶段关键帧](../../归档/验收证据/20261127_算法核对与锥面/algorithm-frame-comparison.json)。 |
+| 5 派生位姿 | 一致。关节、末端位姿源自原生 `GeometryAt`。 | [`DockingDynamics.cpp:204–230`](../../归档/验收证据/第六轮/原算法快照/DockingDynamics.cpp#L204) 对柔性 4、5 段施加 `tipT/tipR`；[`DockingDynamics.cpp:258–272`](../../归档/验收证据/第六轮/原算法快照/DockingDynamics.cpp#L258) 给捕获点、抓捕距离和工具位姿。 | [副本补丁](../Native7Dof/original.patch#L241) 读同一求解的 `g.parts`；[wrapper 输出](../Native7Dof/Spr7Api.cpp#L81) 逐帧输出关节与工具；[Adapter](../Assets/Scripts/SpatialDynamicsAdapter.cs#L249) 应用原生姿态，只用原生首尾点调整柔性网格展示。末端位置差 `≤0.127 μm`。 |
 | 6 上轮映射增量 | 一致。基座、初始角、关节曲线和臂长均通过数值复核。 | 仍使用原生基座、FE 偏移、捕获和端口参考点。 | [`SpatialSceneBuilder.cs:336–380`](../Assets/Editor/SpatialSceneBuilder.cs#L336) 的原始实体顺序为 1、2、5、3、4、6、7。网格原尺寸与原生臂长确实不同，前一轮按原生尺寸校准，物理参数仍只由 C++ 提供。本轮保留该标定。七段全时程最大接合基准差 `4.59 μm`。 |
-| 7 UI 阶段与标时 | 一致。43.60 s 显示抓捕搬运。 | [`Controller.cpp:83–104`](../../7DOF_masscenter_real_constraint/Controller.cpp#L83) 与原始 [`run_arm.log`](../../7DOF_masscenter_real_constraint/validation/composite/run_arm.log)。 | [`mainwindowui.cpp:404–428`](../../Spatial_Qt/SpatialPositionRelation/mainwindowui.cpp#L404) 从 `dynamics.mode`、`eventTimesSec[2]` 选阶段，从 `timeSec` 取秒数。日志的六个事件也来自 wrapper 实测时间。 |
+| 7 UI 阶段与标时 | 一致。43.60 s 显示抓捕搬运。 | [`Controller.cpp:83–104`](../../归档/验收证据/第六轮/原算法快照/Controller.cpp#L83) 与原始 [`run_arm.log`](../../归档/验收证据/第六轮/原算法快照/validation/composite/run_arm.log)。 | [`mainwindowui.cpp:404–428`](../../Spatial_Qt/SpatialPositionRelation/mainwindowui.cpp#L404) 从 `dynamics.mode`、`eventTimesSec[2]` 选阶段，从 `timeSec` 取秒数。日志的六个事件也来自 wrapper 实测时间。 |
 
 原生初始己方 `(0,0,0)`，两器四元数均为 `(1,0,0,0)`（原生顺序 wxyz）。来访器初始位置由 `ArmTool` 和 0.33 m 接近间隔生成，原始 CSV 初态约 `(0.585480, 3.010499, −0.819983)` m。原生 `visitorGrapple=(0,0,1)` m，相对来访器质心。端口与捕获点语义各自独立。
 
@@ -45,7 +45,7 @@
 | 释放 64.02 | 0.131846, 0.342501, −1.377097, 0.099600, 1.170872, −2.099000, 1.654006 | 3.2e−13 | 5.992e−6 | 2.50001 | 0.00250994 |
 | 结束 80.00 | 0.132115, 0.343044, −1.377046, 0.100108, 1.171040, −2.099001, 1.654002 | 4.5e−13 | 1.26956 | 3.76928 | 1.25410 |
 
-配置请求阈值 **58.00 s**，状态机实际请求 **58.001 s**。工具初接触、抓捕、端口二次接触、实际锁紧及释放依次是 **5.102、6.717、52.261、58.002、64.004 s**。锁紧期端口相对速度/位置误差均为 0，两质心速度差峰值为 **9.06495 mm/s**，与原交付 [`verification.json`](../../7DOF_masscenter_real_constraint/validation/composite/verification.json#L27) 一致。抓捕座间距在端口锁紧后另行报告。
+配置请求阈值 **58.00 s**，状态机实际请求 **58.001 s**。工具初接触、抓捕、端口二次接触、实际锁紧及释放依次是 **5.102、6.717、52.261、58.002、64.004 s**。锁紧期端口相对速度/位置误差均为 0，两质心速度差峰值为 **9.06495 mm/s**，与原交付 [`verification.json`](../../归档/验收证据/第六轮/原算法快照/validation/composite/verification.json#L27) 一致。抓捕座间距在端口锁紧后另行报告。
 
 ## 旧版为什么会画出断续的机械臂
 

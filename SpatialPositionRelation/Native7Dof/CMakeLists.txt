@@ -14,7 +14,9 @@ target_include_directories(spr7_model PUBLIC "${STAGED_NATIVE}" "${ORIGINAL_NATI
 target_compile_definitions(spr7_model PUBLIC EIGEN_UNROLLING_LIMIT=0 EIGEN_DONT_PARALLELIZE)
 add_executable(spr7_cli "${STAGED_NATIVE}/main.cpp" "${STAGED_NATIVE}/DockingCAPI.cpp")
 target_link_libraries(spr7_cli PRIVATE spr7_model)
-add_library(SpatialNative7Dof SHARED Spr7Api.cpp)
+# The same staged translation unit supplies CLI and Unity with the native scenario.
+add_library(SpatialNative7Dof SHARED "${STAGED_NATIVE}/main.cpp")
+target_compile_definitions(SpatialNative7Dof PRIVATE SPR7_BUILD_SESSION)
 target_link_libraries(SpatialNative7Dof PRIVATE spr7_model)
 if(MINGW)
     target_link_options(SpatialNative7Dof PRIVATE -static-libgcc -static-libstdc++ -static)

@@ -36,8 +36,7 @@ public abstract class SpatialCraftAssemblyBase : MonoBehaviour
     /// </summary>
     public Transform demoDockPort;
     public Transform referenceVisual, dynamicsPort;
-    public Transform armBaseSeat, armBaseFoot, armBasePivot, armTool, gripperDatum, grappleDatum, grappleSeat, grappleFoot;
-    public Transform[] armLinkCarriers, armLinkSeats, armLinkTips;
+    public Transform armBaseSeat, armBaseFoot, armBasePivot, gripperDatum, grappleDatum, grappleSeat, grappleFoot;
     public Transform[] armSourceMeshes;
     public Vector3[] armSourceNear, armSourceFar;
     public Transform[] armJoints = Array.Empty<Transform>();

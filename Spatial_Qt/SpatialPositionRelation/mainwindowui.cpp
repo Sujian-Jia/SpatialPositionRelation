@@ -253,7 +253,7 @@ void MainWindow::buildUi()
     sensorForm->addRow("位置基准", m_sensorPositionReference);
     const QStringList axes = {"X", "Y", "Z"};
     for (const auto &axis : axes) {
-        auto *spin = makeSpin(-20, 20, 0.05, 2);
+        auto *spin = makeSpin(-20, 20, 0.05, 3);
         m_sensorPositionSpins.append(spin);
         sensorForm->addRow("安装位置 " + axis + " (m)", spin);
     }
@@ -262,12 +262,23 @@ void MainWindow::buildUi()
         m_sensorRotationSpins.append(spin);
         sensorForm->addRow("安装欧拉角 " + axis + " (°)", spin);
     }
+    m_occlusionDistanceThreshold = makeSpin(0, 1000000, 0.01, 3);
+    m_occlusionDistanceThreshold->setObjectName("occlusionDistanceThresholdM");
+    m_occlusionDistanceThreshold->setSpecialValueText("关闭");
+    m_occlusionDistanceThreshold->setToolTip("光心至最近有效遮挡射线命中点的距离。小于阈值触发预警。");
+    sensorForm->addRow("遮挡距离阈值 (m)", m_occlusionDistanceThreshold);
+    m_occlusionAngleThreshold = makeSpin(0, 180, 0.1, 2);
+    m_occlusionAngleThreshold->setObjectName("occlusionAngleThresholdDeg");
+    m_occlusionAngleThreshold->setSpecialValueText("关闭");
+    m_occlusionAngleThreshold->setToolTip("目标视线与有效遮挡轮廓的最小夹角低于此值时预警。已遮挡为 0°，目标出场时跳过。");
+    sensorForm->addRow("遮挡角度阈值 (°)", m_occlusionAngleThreshold);
+    m_severeIlluminationThreshold = makeSpin(0, 100, 1, 1);
+    m_severeIlluminationThreshold->setObjectName("severeIlluminationThresholdPercent");
+    m_severeIlluminationThreshold->setToolTip("直射受光大于该百分比时触发预警。");
+    sensorForm->addRow("严重光照阈值 (%)", m_severeIlluminationThreshold);
     sensorLayout->addLayout(sensorForm);
-    m_warningEnabled = new QCheckBox("参与光照告警", sensorTab);
+    m_warningEnabled = new QCheckBox("启用本敏感器预警", sensorTab);
     sensorLayout->addWidget(m_warningEnabled);
-    m_sensorSummary = new QLabel("选择传感器查看实时结果");
-    m_sensorSummary->setWordWrap(true);
-    sensorLayout->addWidget(m_sensorSummary);
     auto *sensorActions = new QGridLayout;
     auto *saveConfigButton = new QPushButton("保存参数", sensorTab);
     auto *saveDataButton = new QPushButton("保存本传感器数据", sensorTab);
@@ -329,8 +340,10 @@ void MainWindow::buildUi()
     m_viewport->setAttribute(Qt::WA_NativeWindow);
     m_viewport->installEventFilter(this);
     viewLayout->addWidget(m_viewport, 1);
-    m_telemetryTable = new QTableWidget(0, 10, viewPanel);
-    m_telemetryTable->setHorizontalHeaderLabels(TelemetryDisplay::headers());
+    const QStringList outputHeaders = TelemetryDisplay::headers();
+    m_telemetryTable = new QTableWidget(0, outputHeaders.size(), viewPanel);
+    m_telemetryTable->setAccessibleName("敏感器运行输出");
+    m_telemetryTable->setHorizontalHeaderLabels(outputHeaders);
     const auto headerHelp = TelemetryDisplay::headerHelp();
     for (int column = 0; column < headerHelp.size(); ++column)
         m_telemetryTable->horizontalHeaderItem(column)->setToolTip(headerHelp[column]);
@@ -344,7 +357,7 @@ void MainWindow::buildUi()
     auto *tableHeader = m_telemetryTable->horizontalHeader();
     tableHeader->setSectionResizeMode(QHeaderView::Interactive);
     tableHeader->setStretchLastSection(true);
-    const QList<int> columnWidths = {132, 85, 78, 115, 118, 125, 89, 89, 190, 220};
+    const QList<int> columnWidths = {88, 152, 114, 78, 78, 315, 165, 88, 85, 118, 112, 125, 89, 89, 190};
     for (int i = 0; i < columnWidths.size(); ++i) m_telemetryTable->setColumnWidth(i, columnWidths[i]);
     m_telemetryTable->setFixedHeight(176);
     viewLayout->addWidget(m_telemetryTable);
@@ -389,18 +402,32 @@ void MainWindow::connectControls()
         editSelectedSensor();
         changed();
     });
-    const auto sensorChanged = [this, changed] {
+    const auto sensorChanged = [this, changed](const QString &field, const QJsonValue &value, int component = -1) {
         if (m_loadingSensorEditor) return;
-        applySensorEditor();
+        updateSelectedSensorField(field, value, component);
         changed();
     };
-    connect(m_fovHorizontal, qOverload<double>(&QDoubleSpinBox::valueChanged), this, sensorChanged);
-    connect(m_fovVertical, qOverload<double>(&QDoubleSpinBox::valueChanged), this, sensorChanged);
-    for (auto *spin : m_sensorPositionSpins)
-        connect(spin, qOverload<double>(&QDoubleSpinBox::valueChanged), this, sensorChanged);
-    for (auto *spin : m_sensorRotationSpins)
-        connect(spin, qOverload<double>(&QDoubleSpinBox::valueChanged), this, sensorChanged);
-    connect(m_warningEnabled, &QCheckBox::toggled, this, sensorChanged);
+    const auto connectSensorSpin = [this, sensorChanged](QDoubleSpinBox *spin, const QString &field,
+                                                        int component = -1, double scale = 1.0) {
+        connect(spin, qOverload<double>(&QDoubleSpinBox::valueChanged), this,
+                [sensorChanged, field, component, scale](double value) {
+            sensorChanged(field, value * scale, component);
+        });
+    };
+    connectSensorSpin(m_fovHorizontal, "horizontalFovDeg");
+    connectSensorSpin(m_fovVertical, "verticalFovDeg");
+    for (int axis = 0; axis < m_sensorPositionSpins.size(); ++axis) {
+        connectSensorSpin(m_sensorPositionSpins[axis], "localPositionM", axis);
+        connectSensorSpin(m_sensorRotationSpins[axis], "localEulerDeg", axis);
+    }
+    for (auto *spin : {m_occlusionDistanceThreshold, m_occlusionAngleThreshold, m_severeIlluminationThreshold})
+        spin->setKeyboardTracking(false);
+    connectSensorSpin(m_occlusionDistanceThreshold, "occlusionDistanceThresholdM");
+    connectSensorSpin(m_occlusionAngleThreshold, "occlusionAngleThresholdDeg");
+    connectSensorSpin(m_severeIlluminationThreshold, "warningThreshold", -1, 0.01);
+    connect(m_warningEnabled, &QCheckBox::toggled, this, [sensorChanged](bool enabled) {
+        sensorChanged("warningEnabled", enabled);
+    });
 }
 
 void MainWindow::updateJointControls()
@@ -442,9 +469,7 @@ void MainWindow::showTelemetry(const QJsonObject &message)
 {
     const QJsonArray sensors = message.value("sensors").toArray();
     if (message.value("demoRunId").toInt() != m_demoRunId) return;
-    m_telemetryTable->setRowCount(sensors.size());
-    int row = 0;
-    bool anyWarning = false;
+    if (message.value("stateSeq").toInteger() < static_cast<qint64>(m_sequence)) return;
     const QJsonObject native = message.value("dynamics").toObject();
     if (native.value("jointAnglesRad").toArray().size() == 7) {
         const auto meters = [&native](const QString &key) {
@@ -517,11 +542,17 @@ void MainWindow::showTelemetry(const QJsonObject &message)
     const QString chaserWings = describeWings("chaser", m_chaserHasWings);
     m_wingStatus->setText(QString("目标器 %1\n己方 %2").arg(targetWings, chaserWings));
     updateSolarControls();
+    struct OutputRow {
+        QStringList fields;
+        QString illuminationHelp;
+        bool warning;
+    };
+    QList<OutputRow> warnings;
+    QList<OutputRow> readings;
     for (const auto &entry : sensors) {
         const QJsonObject sensor = entry.toObject();
         const QString id = sensor.value("id").toString("unknown");
         m_lastTelemetry.insert(id, sensor);
-        anyWarning = anyWarning || sensor.value("warning").toBool();
         QString sensorName = id;
         for (const auto &configEntry : m_sensorConfigs) {
             const QJsonObject config = configEntry.toObject();
@@ -530,28 +561,36 @@ void MainWindow::showTelemetry(const QJsonObject &message)
                 break;
             }
         }
-        const QString rawStatus = sensor.value("status").toString();
-        const bool blocked = rawStatus == "FullyBlocked" || rawStatus == "PartiallyBlocked";
-        const bool future = sensor.value("futureOcclusion").toBool();
-        const QStringList fields = TelemetryDisplay::row(sensor, sensorName, message.value("chaserCraftId").toString(), m_demoActive || sensor.value("trajectoryForecastAvailable").toBool());
-        const QString illuminationHelp = TelemetryDisplay::illuminationHelp(sensor);
-        for (int column = 0; column < fields.size(); ++column) {
+        const bool hasForecast = sensor.value("trajectoryForecastAvailable").toBool();
+        const auto addWarnings = [&](const char *key, bool predicted) {
+            for (const auto &item : sensor.value(key).toArray()) {
+                const QStringList fields = TelemetryDisplay::warningRow(item.toObject(), sensorName, predicted);
+                if (!fields.isEmpty()) warnings.append({fields, {}, true});
+            }
+        };
+        addWarnings("warningConditions", false);
+        if (hasForecast) addWarnings("forecastWarningConditions", true);
+        auto fields = TelemetryDisplay::row(sensor, sensorName, message.value("chaserCraftId").toString(), m_demoActive || hasForecast);
+        fields[0] = native.value("timeSec").isDouble() ? QString::number(native.value("timeSec").toDouble(), 'f', 2) : "—";
+        readings.append({fields, TelemetryDisplay::illuminationHelp(sensor), false});
+    }
+    warnings.append(readings);
+    m_telemetryTable->setRowCount(warnings.size());
+    for (int row = 0; row < warnings.size(); ++row) {
+        const auto &reading = warnings[row];
+        for (int column = 0; column < m_telemetryTable->columnCount(); ++column) {
             auto *item = m_telemetryTable->item(row, column);
             if (!item) {
                 item = new QTableWidgetItem;
                 m_telemetryTable->setItem(row, column, item);
             }
-            item->setText(fields[column]);
-            item->setToolTip(column == 7 && !illuminationHelp.isEmpty() ? fields[column] + "% · " + illuminationHelp : fields[column]);
-            item->setForeground(QColor(column == 2 && blocked ? "#9e2018" : column == 3 && future ? "#795000" : "#1c2834"));
+            const QString value = reading.fields.value(column);
+            item->setText(value);
+            item->setToolTip(column == 13 && !reading.illuminationHelp.isEmpty()
+                ? value + "% · " + reading.illuminationHelp : value);
+            item->setForeground(QColor(reading.warning ? "#b42318" : "#1c2834"));
         }
-        ++row;
     }
-    m_sensorSummary->setText(QString("仿真时间 %1 s；%2 个传感器%3")
-                                 .arg(message.value("simTimeSec").toDouble(), 0, 'f', 1)
-                                 .arg(sensors.size())
-                                 .arg(anyWarning ? "；存在光照告警" : ""));
-    m_sensorSummary->setStyleSheet(anyWarning ? "color:#b42318;font-weight:600;" : "color:#16845b;");
 }
 
 // 根据 Unity 回来的翼信息启用或解释手动太阳翼滑块。

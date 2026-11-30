@@ -4,19 +4,21 @@
 
 namespace {
 using namespace docking;
-using namespace docking::demo;
 constexpr int kSampleSteps = 20;
 constexpr int kDurationSteps = 80000;
 constexpr double kStep = 0.001;
 static_assert(sizeof(Spr7Frame) == 168 * sizeof(double));
 
 SimulationSettings ArmSettings() {
-    auto settings = DefaultSettings();
+    auto settings = defaultSettings();
     settings.scenario = DemoScenario::ArmCapture;
     settings.lockModel = StationLockModel::RigidComposite;
     settings.durationSeconds = kDurationSteps * kStep;
     settings.integrationStep = kStep;
     settings.outputStep = kSampleSteps * kStep;
+    settings.quiet = true;
+    validateSettings(settings);
+    prepareCommonAxis(settings);
     return settings;
 }
 
@@ -62,12 +64,16 @@ int32_t Spr7_Advance(void* handle, int32_t maxSteps) {
         auto& session = *static_cast<Session*>(handle);
         const int step = static_cast<int>(session.step);
         const int count = std::min({maxSteps, kSampleSteps - step % kSampleSteps, kDurationSteps - step});
-        // Preserve the native CLI event clock at CSV boundaries. The RK4 step
-        // stays exactly 1 ms; only the timestamp fed to the original predicates
-        // uses the CLI's floating-point clipping (a few ulps at these settings).
+        // Match the native CLI clipping at output boundaries (at most a few ulps).
         const double boundary = (step / kSampleSteps + 1) * session.cfg.outputStep;
-        for (int n = 0; n < count; ++n)
-            session.Advance(kStep, std::min(kStep, boundary - session.t));
+        for (int n = 0; n < count; ++n) {
+            session.Advance(std::min(kStep, boundary - session.t));
+            ++session.step;
+        }
+        // The CLI can close an output interval with one roundoff-sized step.
+        // Include it at the same boundary without adding a 1 ms scheduler tick.
+        if (count > 0 && session.step % kSampleSteps == 0 && session.t < boundary - 1e-12)
+            session.Advance(boundary - session.t);
         return count;
     } catch (...) { return -1; }
 }

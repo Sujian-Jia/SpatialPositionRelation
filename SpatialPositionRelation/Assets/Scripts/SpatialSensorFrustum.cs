@@ -53,11 +53,16 @@ public abstract partial class SpatialSensorViewBase
             frustumMesh.RecalculateBounds();
             previousFrustumSize = size;
         }
-        if (latest != null)
-        {
-            latest.frustumVertex = frustumFilter.transform.position;
-            latest.frustumOriginErrorM = Vector3.Distance(latest.frustumVertex, sensorCamera.transform.position);
-        }
+    }
+
+    internal void CaptureFrustumTelemetry(SpatialSensorTelemetry result)
+    {
+        // Update the rendered cone for this cycle before sampling its mesh vertex.
+        DrawFrustum();
+        if (frustumMesh == null || !frustumSurface.enabled || sensorCamera == null) return;
+        result.frustumVertex = frustumFilter.transform.TransformPoint(coneVertices[0]);
+        result.frustumOriginErrorM = Vector3.Distance(result.frustumVertex, result.opticalCenter);
+        result.frustumVisible = true;
     }
 
     private static int[] CreateConeFaces()

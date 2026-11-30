@@ -69,8 +69,11 @@ public static class SpatialAlgorithmSelfTest
 
             VerifyProjectedTargetArea(sensor, targetObject);
             VerifyLightWarning(sensor, targetObject);
+            VerifyWarningDistance(sensor, targetObject);
+            VerifyWarningAngle(sensor, targetObject);
+            VerifyFrustumOpticalFrame();
             VerifyOrbitAndCoordinateAdapter();
-            Debug.Log("SPATIAL_ALGORITHM_TESTS_OK cases=26 fov=pass visible=pass targetExclusion=pass targetArea=pass partialBlock=pass fullBlock=pass identity=pass orbit=pass axisAdapter=pass lightWarning=pass sunOcclusion=pass jointRecommendation=pass");
+            Debug.Log("SPATIAL_ALGORITHM_TESTS_OK fov=pass visible=pass targetExclusion=pass targetArea=pass partialBlock=pass fullBlock=pass identity=pass orbit=pass axisAdapter=pass lightWarning=pass sunOcclusion=pass warningDistance=pass warningAngle=pass warningStrictEdges=pass multipleWarningConditions=pass opticalFrame=pass");
         }
         finally
         {
@@ -139,29 +142,15 @@ public static class SpatialAlgorithmSelfTest
                 "LightWarningAboveThreshold", result.normalizedIllumination.ToString("F3"));
         Require(result.sunSampleCount == 9 && result.sunOcclusionRatio == 0,
                 "UnobstructedSolarDisk", result.sunVisibleSampleCount + "/" + result.sunSampleCount);
-        Require(result.recommendation.StartsWith("建议", StringComparison.Ordinal),
-                "LightAdjustmentRecommendation", result.recommendation);
-        Require(result.recommendation.Contains("预计降至") && result.recommendation.Contains("0.0"),
-                "LightRecommendationReducesIllumination", result.recommendation);
+        Require(result.warningConditions.Length == 1 && result.warningConditions[0].kind == "illumination" &&
+                !string.IsNullOrEmpty(result.warningConditions[0].direction),
+                "LightWarningConditionAndDirection", result.recommendation);
 
-        Transform originalParent = sensor.transform.parent;
-        GameObject jointObject = new GameObject("AlgorithmTestArmJoint");
-        sensor.transform.SetParent(jointObject.transform, false);
-        sensor.transform.localRotation = Quaternion.Euler(0, 90, 0);
-        result = sensor.Calculate(target.transform, points, Vector3.right, false, Quaternion.identity, 8,
-                                  new[] { jointObject.transform });
-        Require(result.recommendation.Contains("机械臂 J1"),
-                "ArmJointAdjustmentRecommendation", result.recommendation);
-        sensor.transform.SetParent(originalParent, false);
-        sensor.transform.localRotation = Quaternion.identity;
-        UnityEngine.Object.DestroyImmediate(jointObject);
-
-        Vector3 thresholdDirection = new Vector3(Mathf.Sqrt(0.91f), 0, 0.3f).normalized;
-        result = sensor.Calculate(target.transform, points, thresholdDirection, false,
-                                  Quaternion.identity, 6);
-        Require(result.warning && result.normalizedIllumination >= 0.3f,
+        sensor.configuration.warningThreshold = 1;
+        result = sensor.Calculate(target.transform, points, Vector3.forward, false, Quaternion.identity, 6);
+        Require(!result.warning && result.normalizedIllumination == 1,
                 "LightWarningAtThreshold", result.normalizedIllumination.ToString("F3"));
-
+        sensor.configuration.warningThreshold = 0.3f;
         Vector3 belowDirection = new Vector3(Mathf.Sqrt(1 - 0.299f * 0.299f), 0, 0.299f).normalized;
         result = sensor.Calculate(target.transform, points, belowDirection, false,
                                   Quaternion.identity, 7);
@@ -189,6 +178,197 @@ public static class SpatialAlgorithmSelfTest
         finally
         {
             UnityEngine.Object.DestroyImmediate(solarBlocker);
+        }
+    }
+
+    private static void VerifyWarningAngle(SpatialSensorView sensor, GameObject target)
+    {
+        var configuration = sensor.configuration;
+        configuration.warningEnabled = true;
+        configuration.warningThreshold = 0;
+        configuration.occlusionDistanceThresholdM = 9;
+        configuration.occlusionAngleThresholdDeg = 20;
+        var blocker = CreateBlocker("AngleTestBlocker", new Vector3(1.25f, 0, 4.75f),
+            new Vector3(0.5f, 2, 0.5f), "ANGLE_BLOCKER", "角度测试遮挡体");
+        var craftObject = new GameObject("AngleTestCraft");
+        var craft = craftObject.AddComponent<SpatialCraftAssembly>();
+        blocker.transform.SetParent(craft.transform, true);
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        var property = typeof(SpatialSensorViewBase).GetProperty("OcclusionEdges", flags);
+        var type = property.PropertyType;
+        var points = new[] { Vector3.forward * 8 };
+        SpatialSensorTelemetry Evaluate(Vector3[] samples, Transform ignore = null) => sensor.Calculate(
+            target.transform, samples, Vector3.forward, false, Quaternion.identity, 1, targetFeatureToIgnore: ignore);
+        void Bind()
+        {
+            var edges = Activator.CreateInstance(type, true);
+            type.GetMethod("AddLiveCraft", flags).Invoke(edges, new object[] { craft });
+            type.GetMethod("Seal", flags).Invoke(edges, null);
+            property.SetValue(sensor, edges);
+            Physics.SyncTransforms();
+        }
+        try
+        {
+            Bind();
+            var result = Evaluate(points);
+            float expected = Mathf.Atan2(1, 5) * Mathf.Rad2Deg;
+            Require(result.status == "Visible" && result.occlusionAngleAvailable &&
+                Mathf.Abs(result.occlusionAngleDeg - expected) < 0.0001f,
+                "AngleUsesNearestProjectedEdge", result.occlusionAngleDeg.ToString("R"));
+            Require(Array.Exists(result.warningConditions, item => item.kind == "occlusionAngle"),
+                "AngleWarnsBeforeActualOcclusion", JsonUtility.ToJson(result));
+            configuration.occlusionAngleThresholdDeg = result.occlusionAngleDeg;
+            result = Evaluate(points);
+            Require(!Array.Exists(result.warningConditions, item => item.kind == "occlusionAngle"),
+                "AngleStrictAtThreshold", JsonUtility.ToJson(result));
+            Require(!Evaluate(points, blocker.transform).occlusionAngleAvailable,
+                "AngleTargetFeatureExcluded", "Target feature ignored");
+            Require(!Evaluate(new[] { new Vector3(8, 0, 8) }).occlusionAngleAvailable,
+                "AngleOutOfFovSkipped", "No samples in view");
+            Require(!Evaluate(new[] { Vector3.forward * 4 }).occlusionAngleAvailable,
+                "AngleGeometryBehindTargetExcluded", "Occluder past the ray range");
+            // Shift the actual geometry into the line of sight; off-axis sun keeps full illumination.
+            blocker.transform.localPosition = Vector3.forward * 4;
+            Bind();
+            configuration.occlusionAngleThresholdDeg = 20;
+            result = sensor.Calculate(target.transform, points, new Vector3(0.5f, 0, 1).normalized,
+                false, Quaternion.identity, 1);
+            Require(result.occlusionAngleAvailable && result.occlusionAngleDeg == 0 && result.occlusionDistanceAvailable,
+                "AngleBlockedIsZero", JsonUtility.ToJson(result));
+            Require(result.warningConditions.Length == 3 && result.warningConditions[0].kind == "occlusionDistance" &&
+                result.warningConditions[1].kind == "occlusionAngle" && result.warningConditions[2].kind == "illumination",
+                "AngleWithDistanceAndLight", JsonUtility.ToJson(result));
+            Debug.Log("SPATIAL_ANGLE_TEST analytic=" + expected + " strict=pass blocked=pass outOfFov=pass excluded=pass behind=pass simultaneous=pass");
+        }
+        finally
+        {
+            property.SetValue(sensor, null);
+            configuration.warningEnabled = false;
+            configuration.warningThreshold = 1;
+            configuration.occlusionDistanceThresholdM = configuration.occlusionAngleThresholdDeg = 0;
+            UnityEngine.Object.DestroyImmediate(craftObject);
+            Physics.SyncTransforms();
+        }
+    }
+
+    private static void VerifyWarningDistance(SpatialSensorView sensor, GameObject target)
+    {
+        var config = sensor.configuration;
+        config.warningEnabled = true;
+        config.occlusionDistanceThresholdM = 3.76f;
+        config.warningThreshold = 0.3f;
+        Vector3[] points = { Vector3.forward * 10 };
+        var blocker = CreateBlocker("WarningDistanceBlocker", Vector3.forward * 4,
+            new Vector3(0.3f, 0.3f, 0.5f), "WARN_TEST_PART", "预警验证件");
+        try
+        {
+            Physics.SyncTransforms();
+            SpatialSensorTelemetry Measure(Transform ignore = null) => sensor.Calculate(target.transform,
+                points, new Vector3(1, 0, 1).normalized, false, Quaternion.identity, 13, targetFeatureToIgnore: ignore);
+            var result = Measure();
+            Require(result.occlusionDistanceAvailable && Mathf.Abs(result.occlusionDistanceM - 3.75f) < 0.00001f,
+                "WarningDistanceIsRayHit", result.occlusionDistanceM.ToString("R"));
+            Require(result.warning && result.warningConditions.Length == 2 &&
+                result.warningConditions[0].kind == "occlusionDistance" && result.warningConditions[1].kind == "illumination",
+                "MultipleWarningConditions", result.warningConditions.Length.ToString());
+            config.occlusionDistanceThresholdM = result.occlusionDistanceM;
+            result = Measure();
+            Require(result.warningConditions.Length == 1 && result.warningConditions[0].kind == "illumination",
+                "DistanceWarningAtThreshold", result.warningConditions.Length.ToString());
+            config.occlusionDistanceThresholdM = 100;
+            result = Measure(blocker.transform);
+            Require(!result.occlusionDistanceAvailable && result.warningConditions.Length == 1 &&
+                result.warningConditions[0].kind == "illumination", "NoEligibleDistanceHit", result.status);
+            config.warningEnabled = false;
+            result = Measure();
+            Require(result.occlusionDistanceAvailable && !result.warning && result.warningConditions.Length == 0,
+                "WarningsDisabled", result.status);
+        }
+        finally
+        {
+            UnityEngine.Object.DestroyImmediate(blocker);
+        }
+    }
+
+    private static void VerifyFrustumOpticalFrame()
+    {
+        var installation = new GameObject("FrustumTestInstallation");
+        Mesh cone = null;
+        try
+        {
+            Transform mount = installation.transform;
+            mount.SetPositionAndRotation(new Vector3(2, -1, 3), Quaternion.Euler(25, 46, -15));
+            mount.localScale = Vector3.one * 0.75f;
+            var sensor = new GameObject("FrustumTestSensor").AddComponent<SpatialSensorView>();
+            sensor.transform.SetParent(mount, false);
+            var camera = new GameObject("FrustumTestCamera").AddComponent<Camera>();
+            camera.transform.SetParent(sensor.transform, false);
+            var surface = new GameObject("FrustumTestSurface");
+            surface.transform.SetParent(camera.transform, false);
+            sensor.sensorCamera = camera;
+            sensor.frustumFilter = surface.AddComponent<MeshFilter>();
+            sensor.frustumSurface = surface.AddComponent<MeshRenderer>();
+            sensor.ShowRays = true;
+            var config = new SpatialSensorConfig {
+                id = "TEST-FRUSTUM", enabled = true, horizontalFovDeg = 32, verticalFovDeg = 32,
+                localPositionM = new[] { 0.022f, 0f, 0.014f }, localEulerDeg = new[] { 12f, 27f, -13f }
+            };
+            sensor.ApplyConfiguration(config, mount, mount);
+
+            const int segments = 64;
+            const float expectedRangeM = 18;
+            const float toleranceM = 0.0001f;
+            void CheckShape(string label)
+            {
+                sensor.DrawFrustum();
+                cone = sensor.frustumFilter.sharedMesh;
+                Vector3[] vertices = cone.vertices;
+                Require(vertices.Length == segments + 1 && cone.triangles.Length == segments * 3,
+                    label + "OpenSurface", $"vertices={vertices.Length} triangles={cone.triangles.Length / 3}");
+
+                Vector3 opticalCenter = camera.transform.position;
+                Quaternion worldToOptics = Quaternion.Inverse(camera.transform.rotation);
+                float horizontalRadius = expectedRangeM * Mathf.Tan(config.horizontalFovDeg * Mathf.Deg2Rad / 2);
+                float verticalRadius = expectedRangeM * Mathf.Tan(config.verticalFovDeg * Mathf.Deg2Rad / 2);
+                float apexError = Vector3.Distance(opticalCenter, surface.transform.TransformPoint(vertices[0]));
+                float ringError = 0;
+                for (int i = 0; i < segments; i++)
+                {
+                    float angle = 2 * Mathf.PI * i / segments;
+                    var expected = new Vector3(horizontalRadius * Mathf.Cos(angle),
+                        verticalRadius * Mathf.Sin(angle), expectedRangeM);
+                    Vector3 opticalMetres = worldToOptics * (surface.transform.TransformPoint(vertices[i + 1]) - opticalCenter);
+                    ringError = Mathf.Max(ringError, Vector3.Distance(expected, opticalMetres));
+                }
+                Vector3 expectedMountOffset = mount.rotation * new Vector3(0.022f, 0f, 0.014f);
+                float mountError = Vector3.Distance(opticalCenter, mount.position + expectedMountOffset);
+                float axisErrorDeg = Vector3.Angle(camera.transform.forward,
+                    mount.rotation * Quaternion.Euler(12, 27, -13) * Vector3.forward);
+                Require(sensor.frustumSurface.enabled && mountError < toleranceM && axisErrorDeg < 0.01f &&
+                        apexError < toleranceM && ringError < toleranceM,
+                    label + "OpticalFrame", $"rangeM={expectedRangeM:R} radiusM=({horizontalRadius:R},{verticalRadius:R}) " +
+                    $"mountM={mountError:R} axisDeg={axisErrorDeg:R} apexM={apexError:R} ringM={ringError:R}");
+                float expectedAspect = horizontalRadius / verticalRadius;
+                Require(Mathf.Abs(camera.fieldOfView - config.verticalFovDeg) < 1e-5f &&
+                        Mathf.Abs(camera.aspect - expectedAspect) < 1e-5f,
+                    label + "CameraFov", $"verticalDeg={camera.fieldOfView:R} aspect={camera.aspect:R}");
+            }
+
+            CheckShape("CircularFrustum");
+            config.horizontalFovDeg = 55;
+            config.verticalFovDeg = 32;
+            sensor.ApplyConfiguration(config, mount, mount);
+            CheckShape("EllipticalFrustum");
+            mount.SetPositionAndRotation(new Vector3(-2, 4, 5), Quaternion.Euler(-30, 15, 61));
+            CheckShape("MovingEllipticalFrustum");
+            sensor.ShowRays = false;
+            sensor.DrawFrustum();
+            Require(!sensor.frustumSurface.enabled, "FrustumToggleOff", sensor.frustumSurface.enabled.ToString());
+        }
+        finally
+        {
+            if (cone != null) UnityEngine.Object.DestroyImmediate(cone);
+            UnityEngine.Object.DestroyImmediate(installation);
         }
     }
 

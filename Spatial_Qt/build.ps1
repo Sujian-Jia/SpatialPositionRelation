@@ -1,4 +1,4 @@
-param([string]$DistributionDirectory)
+﻿param([string]$DistributionDirectory)
 
 $ErrorActionPreference = 'Stop'
 $projectRoot = Split-Path -Parent $PSScriptRoot
@@ -10,8 +10,15 @@ $qtBin = 'D:\Software\QT\6.12.0\mingw_64\bin'
 $mingwBin = 'D:\Software\QT\Tools\mingw1310_64\bin'
 $cmakeExe = 'D:\Software\QT\Tools\CMake_64\bin\cmake.exe'
 $deployExe = Join-Path $qtBin 'windeployqt.exe'
-$distRoot = if ($DistributionDirectory) { [IO.Path]::GetFullPath($DistributionDirectory) } else { Join-Path $projectRoot 'dist' }
+$releaseRoot = if ($DistributionDirectory) { [IO.Path]::GetFullPath($DistributionDirectory) } else { Join-Path $projectRoot 'dist' }
+$archiveRoot = [IO.Path]::GetFullPath((Join-Path $projectRoot '归档')).TrimEnd('\', '/')
+$releaseRoot = [IO.Path]::GetFullPath($releaseRoot).TrimEnd('\', '/')
+if ($releaseRoot.Equals($archiveRoot, [StringComparison]::OrdinalIgnoreCase) -or
+    $releaseRoot.StartsWith($archiveRoot + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) {
+    throw "Release output must be outside the archive. Default: $projectRoot\dist"
+}
 $evidenceRoot = Join-Path $qtRoot 'build/logs'
+
 $stamp = Get-Date -Format 'yyyyMMdd_HHmmss_fff'
 New-Item -ItemType Directory -Force -Path $evidenceRoot | Out-Null
 $buildTemp = Join-Path $qtRoot 'build/temp'
@@ -24,16 +31,13 @@ foreach ($tool in @($unityExe, $cmakeExe, $deployExe)) {
     if (-not (Test-Path -LiteralPath $tool)) { throw "Required build tool is missing: $tool" }
 }
 
-foreach ($relative in @('SpatialPositionRelation.exe', 'Unity/SpatialUnity.exe', 'Unity/UnityPlayer.dll')) {
-    $releaseFile = Join-Path $distRoot $relative
-    if (-not (Test-Path -LiteralPath $releaseFile)) { continue }
-    try {
-        $probe = [System.IO.File]::Open($releaseFile, 'Open', 'ReadWrite', 'None')
-        $probe.Dispose()
-    } catch {
-        throw "发布文件当前不可替换。请关闭 Qt 发布窗口及其 Unity Player 后重试。$releaseFile ($($_.Exception.Message))"
-    }
+$releaseExe = Join-Path $releaseRoot 'SpatialPositionRelation.exe'
+if (Test-Path -LiteralPath $releaseRoot) {
+    $unexpected = @(Get-ChildItem -Force -LiteralPath $releaseRoot | Where-Object { $_.FullName -ne $releaseExe -or $_.PSIsContainer })
+    if ($unexpected.Count) { throw "Single-file output directory contains other items: $releaseRoot" }
 }
+
+$distRoot = Join-Path $qtRoot "build/release-payload/$stamp"
 
 function Invoke-CapturedProcess {
     param(
@@ -106,25 +110,39 @@ Copy-Item -Path (Join-Path $unityBuildRoot '*') -Destination $unityDistRoot -Rec
 New-Item -ItemType Directory -Force -Path (Join-Path $distRoot 'config') | Out-Null
 Copy-Item -LiteralPath (Join-Path $qtRoot 'config/default_config.json') `
     -Destination (Join-Path $distRoot 'config/default_config.json') -Force
-Copy-Item -LiteralPath (Join-Path $qtRoot 'config/发布使用说明.md') `
-    -Destination (Join-Path $distRoot '使用说明.md') -Force
+function Get-ReleaseSha256([string]$Path) {
+    $stream = [IO.File]::OpenRead($Path)
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try {
+        return [BitConverter]::ToString($sha.ComputeHash($stream)).Replace('-', '')
+    } finally {
+        $sha.Dispose()
+        $stream.Dispose()
+    }
+}
+
+$launcher = Join-Path $qtRoot 'build/ReleaseLauncher.exe'
+Invoke-CapturedProcess 'Single-file Windows launcher build' (Join-Path $mingwBin 'g++.exe') @(
+    '-std=c++17', '-O2', '-Wall', '-Wextra', '-municode', '-mwindows', '-static',
+    (Join-Path $PSScriptRoot 'ReleaseLauncher.cpp'), '-o', $launcher, '-lshell32'
+) $projectRoot (Join-Path $evidenceRoot "release-launcher-$stamp.log")
+
+& (Join-Path $PSScriptRoot 'Pack-Release.ps1') -PayloadDirectory $distRoot -Launcher $launcher `
+    -Output $releaseExe -Inventory (Join-Path $evidenceRoot "payload-$stamp.csv")
 
 @(
     "BUILD_COMPLETE_UTC=$([DateTime]::UtcNow.ToString('o'))",
+    "Build=$stamp",
+    "ReleaseExe=$releaseExe",
+    "ReleaseSHA256=$(Get-ReleaseSha256 $releaseExe)",
     "QtExe=$(Join-Path $distRoot 'SpatialPositionRelation.exe')",
+    "QtSHA256=$(Get-ReleaseSha256 (Join-Path $distRoot 'SpatialPositionRelation.exe'))",
     "UnityExe=$(Join-Path $unityDistRoot 'SpatialUnity.exe')",
+    "UnitySHA256=$(Get-ReleaseSha256 (Join-Path $unityDistRoot 'SpatialUnity.exe'))",
+    "DefaultConfigSHA256=$(Get-ReleaseSha256 (Join-Path $distRoot 'config/default_config.json'))",
     "UnityAlgorithmLog=$testLog",
     "UnityPlayerLog=$unityBuildLog",
     "QtBuildLog=$qtBuildLog",
     "Native7DofLog=$nativeLog"
 ) | Set-Content -LiteralPath (Join-Path $evidenceRoot "build-summary-$stamp.log") -Encoding utf8
-@(
-    "Build=$stamp",
-    "Qt=6.12.0 MinGW x64",
-    "Unity=2022.3.62f3 Windows x64",
-    "QtSHA256=$((Get-FileHash -LiteralPath (Join-Path $distRoot 'SpatialPositionRelation.exe')).Hash)",
-    "UnitySHA256=$((Get-FileHash -LiteralPath (Join-Path $unityDistRoot 'SpatialUnity.exe')).Hash)",
-    "DefaultConfigSHA256=$((Get-FileHash -LiteralPath (Join-Path $distRoot 'config/default_config.json')).Hash)"
-) | Set-Content -LiteralPath (Join-Path $distRoot 'BUILD_VERSION.txt') -Encoding utf8
-Write-Output "Build completed. Launch: $distRoot\SpatialPositionRelation.exe"
-
+Write-Output "Build completed. Launch: $releaseExe"

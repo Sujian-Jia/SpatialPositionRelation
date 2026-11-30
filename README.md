@@ -29,16 +29,16 @@ Qt 启动时先占一个本机空闲端口，把端口号和一次性令牌通�
 
 ## 工况与操作
 
-1. 打开 `SpatialPositionRelation.exe`，等右上角出现「Unity 就绪 · TCP 已连接」。
+1. 双击 `dist` 下的 `SpatialPositionRelation.exe`，等右上角出现「Unity 就绪 · TCP 已连接」。
 2. 总览左上角可以勾选多路相机，画面在右侧纵向排列；双击子视图铺满，再双击还原。选「固定视角」保持预设构图，选「可拖动视角」后用左键环绕、滚轮缩放。
-3. 「位置/机构」点「播放」跑完整工况。目标先主动接近，己方机械臂在 6.7 秒左右抓捕，52.3 秒端口接触，58.002 秒锁紧，64.0 秒分离。「暂停」「继续」「复位」和倍率（0.25–16）都在同一页。
+3. 「位置/机构」点「播放」跑完整工况。目标先主动接近，己方机械臂在 6.089 秒抓捕，39.218 秒端口接触，58.002 秒锁紧，64.0 秒分离。「暂停」「继续」「复位」和倍率（0.25–16）都在同一页。
 4. 敏感器表格里，「未来预警 (s)」是预报出的第一个连续遮挡区间，「当前遮挡」「可见点/总点数」「面积入场/可见」「太阳入射」「直射受光」「遮挡来源」「建议」随遥测刷新。
 5. 「显示射线」画出每一路的透明视场锥面：水平和垂直 FOV 相等时是圆锥，不等时是椭圆锥。
 6. 「显示太阳矢量方向」控制日盘、箭头和标签，光照方向与地影不受它影响。
 7. 「测试关节角」只在未播放或播放结束后可勾选。滑块从收到的七轴读数起步，0.1° 一格；播放和暂停时锁定，只做只读回显。
 8. 勾「手动检查转轴」后可以选择己方、来访器或两器，拖帆板滑块；取消勾选恢复自动对日。
 9. 右上角「运行状态」→「查看中文运行记录」看事件；需要原始报文时在同一个窗口打开「诊断文件」。
-10. 「敏感器」页能保存参数、遥测和相机单帧，也能逐帧录制（PNG 加对应遥测）。
+10. 「敏感器」页可逐路设置距离与严重光照门限，保存参数、遥测和相机单帧，也能逐帧录制。遮挡角度输入可保存，量测定义待确认。
 
 界面上的细节见 `Spatial_Qt/SpatialPositionRelation/config/发布使用说明.md`。
 
@@ -48,7 +48,7 @@ Qt 启动时先占一个本机空闲端口，把端口号和一次性令牌通�
 
 暂停时副本冻结在原生的样本边界上，读数停止；复位、改敏感器配置、改轨道参数、手动拖帆板，都会让旧结果作废并重算。
 
-这套预报只覆盖两器和机构的动态遮挡。Qt 的太阳轨道时钟和动力学时钟是分开的。
+距离与光照阈值各自触发预警。光照预报使用原生采样得到的传感器、两器及机构位姿，以及按启动预测时的轨道倍率和播放速度计算的太阳方向与地影。
 
 ## 构建
 
@@ -60,7 +60,7 @@ Qt 启动时先占一个本机空闲端口，把端口号和一次性令牌通�
 powershell -ExecutionPolicy Bypass -File Spatial_Qt/build.ps1
 ```
 
-脚本依次跑原生 Release 自检与基线比对、Unity 的 26 项算法自检、Win64 Player 构建、Qt Release 编译和 `windeployqt` 部署，最后把 Player、配置和 `BUILD_VERSION.txt` 放进 `dist/`。想输出到别的目录就加 `-DistributionDirectory`：
+脚本运行原生 Release 自检与基线比对、Unity 算法自检和 Win64 Player 构建，完成 Qt Release 编译后把运行文件封装到 `dist/SpatialPositionRelation.exe`。构建其他输出目录时使用 `-DistributionDirectory`。
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File Spatial_Qt/build.ps1 -DistributionDirectory "$PWD\dist-candidate"
@@ -81,7 +81,7 @@ $cmakeExe  = 'D:\Software\QT\Tools\CMake_64\bin\cmake.exe'
 powershell -ExecutionPolicy Bypass -File SpatialPositionRelation\Native7Dof\build-native.ps1 -Verify
 ```
 
-它把原交付目录里的源码复制到 `Spatial_Qt/SpatialPositionRelation/build/native7dof/source/`，在副本里打 `original.patch`（原目录不动），用 MinGW 编出 `spr7_cli.exe` 和 DLL，`-Verify` 会跑两组 CLI 自检、`arm`/`station` 两个工况的 CSV，再和 `validation/composite` 基线比对，最后把 DLL 放进 `Assets/Plugins/x86_64/`。
+它把原交付目录里的源码复制到 `Spatial_Qt/SpatialPositionRelation/build/native7dof-axis/source/`，在副本里打 `original.patch`（原目录不动），用 MinGW 编出 `spr7_cli.exe` 和 DLL，`-Verify` 会跑两组 CLI 自检、`arm`/`station` 两个工况的 CSV，再和从当前 `multibody_dynamics_7DOF` 独立编译运行的基线比对，最后把 DLL 放进 `Assets/Plugins/x86_64/`。
 
 Unity 和 Qt 分开编的话，Unity 用 Hub 打开 `SpatialPositionRelation` 子目录，或者：
 
@@ -101,11 +101,11 @@ cmake -G "MinGW Makefiles" -S .\Spatial_Qt\SpatialPositionRelation `
 cmake --build .\Spatial_Qt\SpatialPositionRelation\build\Release --parallel 4
 ```
 
-编译完记得用 `windeployqt` 补齐 Qt 运行库，并把 Player 放到 `Unity/` 子目录，`dist/` 就是这么拼出来的。
+正式发布由构建脚本调用 `windeployqt` 并封装运行依赖。查看构建日志和验收说明使用 [BUILD_AND_RUN.md](SpatialPositionRelation/Docs/BUILD_AND_RUN.md)。
 
 ## 配置
 
-`Spatial_Qt/SpatialPositionRelation/config/default_config.json`，构建时复制到程序目录的 `config/`。
+`Spatial_Qt/SpatialPositionRelation/config/default_config.json`，内嵌在发布 EXE，启动时随运行缓存释放。
 
 | 字段 | 含义 |
 | --- | --- |
@@ -141,7 +141,7 @@ Qt 和 Unity 之间是 UTF-8 JSONL，`state` 里用 `demoDocking`、`demoRunId`�
 
 ## 仓库约定
 
-模型按 LFS 存，克隆后如果模型不对，先跑 `git lfs install && git lfs pull`。构建产物（`dist/`、`Library/`、`Build/`、`Logs/`）、原生的 `SpatialNative7Dof.dll`、外部交付目录 `7DOF_masscenter_real_constraint/` 和本地的 `归档/` 都不入库。
+模型按 LFS 存，克隆后如果模型不对，先跑 `git lfs install && git lfs pull`。构建产物（`dist/`、`Library/`、`Build/`、`Logs/`）、原生的 `SpatialNative7Dof.dll`、外部交付目录 `multibody_dynamics_7DOF/` 和本地的 `归档/` 都不入库。
 
 `.gitignore` 用的是根目录白名单：`/*` 忽略一切，只放行 `SpatialPositionRelation/`、`Spatial_Qt/`、`.gitignore`、`.gitattributes`、`README.md`。以后根目录加新文件夹要自己补一条 `!/目录名/`。
 
@@ -151,7 +151,7 @@ Qt 和 Unity 之间是 UTF-8 JSONL，`state` 里用 `demoDocking`、`demoRunId`�
 
 - 未来遮挡只算两器和机构的动态遮挡，太阳轨道用独立时钟。
 - 外部交会对接联调按确认的范围延期了。飞行实装尺寸和光照绝对值需要甲方的图纸、接口坐标和标定资料，目前验收的是原生工况、算法和参考装配。
-- 固定帧严格比对里还留着 3 组 PNG 字节差异（不超过 3 个像素、单通道色差 1/255）和 1 次遮挡部件名单差异，已记为稳定性问题，记录在验收矩阵里。
+- 第七轮固定帧继续实测。六路相机共 30 组对照中 7 组 PNG 字节存在差异，每张最多 2 个像素，最大单通道差 1/255。数值和部件名单对照一致，记录在验收矩阵中。
 - 换实装模型时，要重新核对舱体端面、七关节顺序、J7 夹爪、抓捕标记、帆板和相机安装点。
 
 ## 文档

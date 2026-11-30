@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Globalization;
 using UnityEngine;
 
 /// <summary>
@@ -25,11 +24,11 @@ public abstract partial class SpatialSensorViewBase : MonoBehaviour
     public MeshRenderer frustumSurface;
     [NonSerialized] public SpatialSensorConfig configuration;
     [NonSerialized] public SpatialSensorTelemetry latest = new SpatialSensorTelemetry();
-    private readonly Dictionary<string, SpatialBlockerData> blockers = new Dictionary<string, SpatialBlockerData>();
 
     private Transform installationPoint;
     private float frustumDistance = 18;
-    public Func<Vector3, Vector3, Transform, bool> ForecastRay { private get; set; }
+    public Func<Vector3, Vector3, Transform, bool, float> ForecastRay { private get; set; }
+    internal SpatialOcclusionEdges OcclusionEdges { private get; set; }
 
     /// <summary>
     /// 把配置文件里的传感器安装位置、角度和视场套用到当前场景对象。
@@ -73,49 +72,129 @@ public abstract partial class SpatialSensorViewBase : MonoBehaviour
                                             string targetCraftId = "", bool targetResolved = true,
                                             Transform targetFeatureToIgnore = null, string pointKind = "marker")
     {
-        SpatialSensorTelemetry result = new SpatialSensorTelemetry {
-            id = sensorId,
-            targetId = targetId,
-            targetCraftId = targetCraftId,
-            targetResolved = targetResolved,
-            status = "OutOfFov",
-            recommendation = "目标在视场外"
-        };
-        blockers.Clear();
-        if (configuration == null || !configuration.enabled || target == null || samplePoints == null)
-            return result;
+        return PrepareCalculation(null, target, samplePoints, sunDirection, earthShadow, bodyRotation,
+            adjustmentJoints, targetRenderers, targetId, targetCraftId, targetResolved, targetFeatureToIgnore, pointKind).Finish();
+    }
 
+    internal sealed class Calculation
+    {
+        internal readonly SpatialSensorViewBase view;
+        internal readonly SpatialSensorTelemetry result;
+        internal readonly Dictionary<string, SpatialBlockerData> blockers = new Dictionary<string, SpatialBlockerData>();
+        internal readonly List<string> sunBlockers = new List<string>();
+        internal Vector3 sunDirection;
+        internal bool earthShadow, valid;
+        internal float totalArea, areaInFov, visibleArea, minimumDistance;
+        internal float nearestBlockerM = float.PositiveInfinity;
+        internal Vector3[] markerPoints;
+        internal Transform markerIgnore;
+
+        internal Calculation(SpatialSensorViewBase view, SpatialSensorTelemetry result)
+        {
+            this.view = view;
+            this.result = result;
+        }
+
+        internal void Accept(SpatialSensorRayBatch.Kind kind, float weight, Collider collider,
+                             SpatialOccluderIdentity identity, float distance)
+        {
+            if (kind == SpatialSensorRayBatch.Kind.Sun)
+            {
+                if (collider == null) result.sunVisibleSampleCount++;
+                else
+                {
+                    var id = collider.GetComponentInParent<SpatialOccluderIdentity>();
+                    string key = id != null && !string.IsNullOrEmpty(id.partId)
+                        ? id.partId : "UNIDENTIFIED:" + collider.gameObject.name;
+                    if (!sunBlockers.Contains(key)) sunBlockers.Add(key);
+                }
+            }
+            else if (identity != null)
+            {
+                AddBlocker(blockers, identity);
+                if (kind == SpatialSensorRayBatch.Kind.Marker)
+                    nearestBlockerM = Mathf.Min(nearestBlockerM, distance);
+            }
+            else if (kind == SpatialSensorRayBatch.Kind.Marker) result.visibleCount++;
+            else
+            {
+                visibleArea += weight;
+                result.visibleTargetAreaSampleCount++;
+            }
+        }
+
+        internal SpatialSensorTelemetry Finish() => valid ? view.FinishCalculation(this) : result;
+    }
+
+    internal Calculation PrepareCalculation(SpatialSensorRayBatch batch, Transform target, Vector3[] samplePoints,
+        Vector3 sunDirection, bool earthShadow, Quaternion bodyRotation, Transform[] adjustmentJoints,
+        Renderer[] targetRenderers, string targetId, string targetCraftId, bool targetResolved,
+        Transform targetFeatureToIgnore, string pointKind)
+    {
+        var result = new SpatialSensorTelemetry {
+            id = sensorId, targetId = targetId, targetCraftId = targetCraftId,
+            targetResolved = targetResolved, status = "OutOfFov", recommendation = "目标在视场外"
+        };
+        var plan = new Calculation(this, result) { sunDirection = sunDirection, earthShadow = earthShadow };
+        if (configuration == null || !configuration.enabled || target == null || samplePoints == null)
+            return plan;
+        plan.valid = true;
+        plan.markerPoints = samplePoints;
+        plan.markerIgnore = targetFeatureToIgnore;
         result.totalPointCount = samplePoints.Length;
         result.pointKind = pointKind;
-        MeasureMarkerVisibility(samplePoints, targetFeatureToIgnore, blockers,
-            out result.inFovCount, out result.visibleCount, out float minimumDistance);
-        int blockedCount = result.inFovCount - result.visibleCount;
+        MeasureMarkerVisibility(samplePoints, targetFeatureToIgnore, out result.inFovCount,
+            out result.visibleCount, out plan.minimumDistance, out plan.nearestBlockerM, batch, plan);
+        MeasureProjectedTargetArea(targetRenderers, plan, batch);
+        MeasureSunVisibility(sunDirection, plan, batch);
+        return plan;
+    }
 
+    private SpatialSensorTelemetry FinishCalculation(Calculation plan)
+    {
+        SpatialSensorTelemetry result = plan.result;
         result.visibleRatio = result.inFovCount == 0 ? 0 : (float)result.visibleCount / result.inFovCount;
-        MeasureProjectedTargetArea(targetRenderers, result);
+        result.targetAreaInFovRatio = plan.totalArea <= 0 ? 0 : plan.areaInFov / plan.totalArea;
+        result.visibleTargetAreaRatio = plan.totalArea <= 0 ? 0 : plan.visibleArea / plan.totalArea;
         if (result.inFovCount > 0)
         {
-            if (blockedCount == 0) { result.status = "Visible"; result.recommendation = "当前视线正常"; }
+            if (result.visibleCount == result.inFovCount) { result.status = "Visible"; result.recommendation = "当前视线正常"; }
             else if (result.visibleCount == 0) { result.status = "FullyBlocked"; result.recommendation = "调整航天器姿态或机械臂避开遮挡"; }
             else { result.status = "PartiallyBlocked"; result.recommendation = "调整姿态或机构以提高目标可见率"; }
         }
-        result.blockers = new List<SpatialBlockerData>(blockers.Values).ToArray();
-
-        float cosine = Mathf.Clamp(Vector3.Dot(transform.forward.normalized, sunDirection.normalized), -1, 1);
+        result.blockers = new List<SpatialBlockerData>(plan.blockers.Values).ToArray();
+        float cosine = Mathf.Clamp(Vector3.Dot(transform.forward.normalized, plan.sunDirection.normalized), -1, 1);
         result.sunIncidenceDeg = Mathf.Acos(cosine) * Mathf.Rad2Deg;
         result.incidenceCosine = cosine;
-        result.illuminationAvailable = sunDirection.sqrMagnitude > 0.5f;
-        MeasureSunVisibility(sunDirection, result);
-        // 入口法线指向镜头外，拍摄视场范围与直射辐照度的半空间是两套判据。
+        result.illuminationAvailable = plan.sunDirection.sqrMagnitude > 0.5f;
+        if (result.sunSampleCount > 0)
+        {
+            // Equal-distance CAD surfaces can be returned in a different order by PhysX.
+            plan.sunBlockers.Sort(StringComparer.Ordinal);
+            result.sunBlockerIds = plan.sunBlockers.ToArray();
+        }
+        result.sunOcclusionRatio = result.sunSampleCount == 0 ? 0
+            : 1f - (float)result.sunVisibleSampleCount / result.sunSampleCount;
         result.sunVisibleFraction = 1f - result.sunOcclusionRatio;
-        result.normalizedIllumination = earthShadow ? 0 : Mathf.Max(0, cosine) * result.sunVisibleFraction;
-        result.illuminationReason = earthShadow ? "earthShadow" : cosine <= 0 ? "behindEntrance"
+        result.normalizedIllumination = plan.earthShadow ? 0 : Mathf.Max(0, cosine) * result.sunVisibleFraction;
+        result.illuminationReason = plan.earthShadow ? "earthShadow" : cosine <= 0 ? "behindEntrance"
             : result.sunVisibleFraction <= 0 ? "structureShadow" : "direct";
-        result.warning = configuration.warningEnabled && result.normalizedIllumination >= configuration.warningThreshold;
-        if (result.warning)
-            result.recommendation = FindAttitudeRecommendation(sunDirection, bodyRotation,
-                                                                result.normalizedIllumination, adjustmentJoints);
-        frustumDistance = minimumDistance;
+        result.occlusionDistanceAvailable = !float.IsPositiveInfinity(plan.nearestBlockerM);
+        if (result.occlusionDistanceAvailable) result.occlusionDistanceM = plan.nearestBlockerM;
+        float angle = MeasureOcclusionAngle(plan.markerPoints, plan.markerIgnore,
+            result.inFovCount, plan.nearestBlockerM, 90);
+        result.occlusionAngleAvailable = !float.IsPositiveInfinity(angle);
+        if (result.occlusionAngleAvailable) result.occlusionAngleDeg = angle;
+        var warnings = new List<SpatialWarningCondition>(3);
+        if (DistanceWarning(plan.nearestBlockerM))
+            warnings.Add(SpatialWarningCondition.Distance(plan.nearestBlockerM, configuration.occlusionDistanceThresholdM, 0));
+        if (AngleWarning(angle))
+            warnings.Add(SpatialWarningCondition.Angle(angle, configuration.occlusionAngleThresholdDeg, 0));
+        if (IlluminationWarning(result.illuminationAvailable ? result.normalizedIllumination : 0))
+            warnings.Add(SpatialWarningCondition.Illumination(result.normalizedIllumination, configuration.warningThreshold, 0));
+        result.warning = warnings.Count > 0;
+        if (result.warning) result.warningConditions = warnings.ToArray();
+        frustumDistance = plan.minimumDistance;
         result.installationPoint = installationPoint != null ? installationPoint.position : transform.position;
         result.configuredOpticalCenter = transform.position;
         result.installationPath = installationPoint != null ? installationPoint.parent.name + "/" + installationPoint.name : "";
@@ -129,25 +208,66 @@ public abstract partial class SpatialSensorViewBase : MonoBehaviour
     /// 相机朝本地 +Z；边界公式是 z&gt;0、|x|≤z·tan(水平半视场)、|y|≤z·tan(垂直半视场)。
     /// 离原点小于 0.001 米时直接视为可见，且不更新最近距离；无合格距离时保留正无穷，画线代码另给默认值。
     /// </summary>
+    internal bool DistanceWarning(float distanceM) => configuration.warningEnabled &&
+        configuration.occlusionDistanceThresholdM > 0 && distanceM < configuration.occlusionDistanceThresholdM;
+
+    internal bool AngleWarning(float angleDeg) => configuration.warningEnabled &&
+        configuration.occlusionAngleThresholdDeg > 0 && angleDeg < configuration.occlusionAngleThresholdDeg;
+
+    internal bool IlluminationWarning(float illumination) => configuration.warningEnabled &&
+        configuration.warningThreshold >= 0 && illumination > configuration.warningThreshold;
+
     public Vector2Int CountOcclusion(Vector3[] samplePoints, Transform ignoredGeometry)
     {
-        MeasureMarkerVisibility(samplePoints, ignoredGeometry, null, out int inView, out int visible, out _);
+        MeasureMarkerVisibility(samplePoints, ignoredGeometry, out int inView, out int visible, out _, out _);
         return new Vector2Int(inView, inView - visible);
     }
 
-    internal void MeasureMarkerVisibility(Vector3[] samplePoints, Transform targetFeatureToIgnore,
-        Dictionary<string, SpatialBlockerData> identities, out int inFovCount, out int visibleCount, out float minimumDistance)
+    internal Vector2Int ForecastOcclusion(Vector3[] points, Transform ignore, out float nearestBlockerM, out float angleDeg)
     {
-        float hTangent = Mathf.Tan(Mathf.Clamp(configuration.horizontalFovDeg, 1, 179) * Mathf.Deg2Rad * 0.5f);
-        float vTangent = Mathf.Tan(Mathf.Clamp(configuration.verticalFovDeg, 1, 179) * Mathf.Deg2Rad * 0.5f);
+        MeasureMarkerVisibility(points, ignore, out int inView, out int visible, out _, out nearestBlockerM);
+        angleDeg = configuration.warningEnabled && configuration.occlusionAngleThresholdDeg > 0
+            ? MeasureOcclusionAngle(points, ignore, inView, nearestBlockerM, configuration.occlusionAngleThresholdDeg)
+            : float.PositiveInfinity;
+        return new Vector2Int(inView, inView - visible);
+    }
+
+    private Vector2 ViewTangents() => new Vector2(
+        Mathf.Tan(Mathf.Clamp(configuration.horizontalFovDeg, 1, 179) * Mathf.Deg2Rad * 0.5f),
+        Mathf.Tan(Mathf.Clamp(configuration.verticalFovDeg, 1, 179) * Mathf.Deg2Rad * 0.5f));
+
+    private bool IsMarkerInFov(Vector3 point, Vector2 tangent)
+    {
+        Vector3 local = transform.InverseTransformPoint(point);
+        return local.z > 0 && Mathf.Abs(local.x) <= local.z * tangent.x && Mathf.Abs(local.y) <= local.z * tangent.y;
+    }
+
+    private float MeasureOcclusionAngle(Vector3[] points, Transform ignore, int inView, float nearestBlockerM, float limitDeg)
+    {
+        if (inView == 0) return float.PositiveInfinity;
+        if (!float.IsPositiveInfinity(nearestBlockerM)) return 0;
+        if (OcclusionEdges == null) return float.PositiveInfinity;
+        Vector2 tangent = ViewTangents();
+        Vector3 origin = transform.position;
+        float minimum = float.PositiveInfinity;
+        foreach (Vector3 point in points)
+            if (IsMarkerInFov(point, tangent))
+                minimum = Mathf.Min(minimum, OcclusionEdges.Measure(origin, point - origin, ignore, Mathf.Min(minimum, limitDeg)));
+        return minimum;
+    }
+
+    private void MeasureMarkerVisibility(Vector3[] samplePoints, Transform targetFeatureToIgnore,
+        out int inFovCount, out int visibleCount, out float minimumDistance, out float nearestBlockerM,
+        SpatialSensorRayBatch batch = null, Calculation plan = null)
+    {
+        Vector2 tangent = ViewTangents();
         minimumDistance = float.PositiveInfinity;
+        nearestBlockerM = float.PositiveInfinity;
         inFovCount = 0;
         visibleCount = 0;
         foreach (Vector3 point in samplePoints)
         {
-            Vector3 local = transform.InverseTransformPoint(point);
-            if (local.z <= 0 || Mathf.Abs(local.x) > local.z * hTangent || Mathf.Abs(local.y) > local.z * vTangent)
-                continue;
+            if (!IsMarkerInFov(point, tangent)) continue;
             inFovCount++;
             Vector3 ray = point - transform.position;
             float distance = ray.magnitude;
@@ -155,16 +275,25 @@ public abstract partial class SpatialSensorViewBase : MonoBehaviour
             if (distance < minimumDistance) minimumDistance = distance;
             if (ForecastRay != null)
             {
-                Vector3 endpoint = transform.position + ray / distance * Mathf.Max(0, distance - 0.03f);
-                if (!ForecastRay(transform.position, endpoint, targetFeatureToIgnore)) visibleCount++;
+                Vector3 endpoint = transform.position + ray / distance * Mathf.Max(0, distance - SpatialOcclusionEdges.TargetRayMarginM);
+                float hitM = ForecastRay(transform.position, endpoint, targetFeatureToIgnore, false);
+                if (float.IsPositiveInfinity(hitM)) visibleCount++;
+                else nearestBlockerM = Mathf.Min(nearestBlockerM, hitM);
+                continue;
+            }
+            if (batch != null)
+            {
+                batch.Add(transform.position, ray / distance, Mathf.Max(0, distance - SpatialOcclusionEdges.TargetRayMarginM), targetFeatureToIgnore,
+                          SpatialSensorRayBatch.Kind.Marker, 0, plan);
                 continue;
             }
             SpatialOccluderIdentity firstBlocker = FindFirstIdentityBlocker(
-                transform.position, point, distance, targetFeatureToIgnore);
+                transform.position, point, distance, targetFeatureToIgnore, out float hitDistanceM);
             if (firstBlocker == null) visibleCount++;
             else
             {
-                if (identities != null) AddBlocker(identities, firstBlocker);
+                if (plan != null) AddBlocker(plan.blockers, firstBlocker);
+                nearestBlockerM = Mathf.Min(nearestBlockerM, hitDistanceM);
             }
         }
 
@@ -176,11 +305,9 @@ public abstract partial class SpatialSensorViewBase : MonoBehaviour
     /// 对小于等于 1e-6 的面或权重跳过；包围盒面代替真实网格表面，所以这是几何近似，不是精确网格面积。
     /// 面积比例分母无贡献时设为 0。
     /// </summary>
-    private void MeasureProjectedTargetArea(Renderer[] targetRenderers, SpatialSensorTelemetry result)
+    private void MeasureProjectedTargetArea(Renderer[] targetRenderers, Calculation plan, SpatialSensorRayBatch batch)
     {
-        float totalProjectedArea = 0;
-        float projectedAreaInFov = 0;
-        float visibleProjectedArea = 0;
+        SpatialSensorTelemetry result = plan.result;
         Vector3[] unitAxes = { Vector3.right, Vector3.up, Vector3.forward };
 
         foreach (Renderer renderer in SelectProjectedAreaRenderers(targetRenderers))
@@ -213,28 +340,27 @@ public abstract partial class SpatialSensorViewBase : MonoBehaviour
                             SetAxis(ref point, vAxis, Axis(bounds.min, vAxis)
                                 + (v + 0.5f) * Axis(size, vAxis) / ProjectedAreaGridResolution);
 
-                            totalProjectedArea += sampleWeight;
+                            plan.totalArea += sampleWeight;
                             result.targetProjectedAreaSampleCount++;
                             if (!IsPointInFov(point)) continue;
-                            projectedAreaInFov += sampleWeight;
+                            plan.areaInFov += sampleWeight;
                             result.targetAreaInFovSampleCount++;
-                            float distance = Vector3.Distance(transform.position, point);
-                            SpatialOccluderIdentity blocker = FindFirstIdentityBlocker(
-                                transform.position, point, distance, renderer.transform);
-                            if (blocker == null)
+                            Vector3 origin = transform.position;
+                            Vector3 ray = point - origin;
+                            float distance = ray.magnitude;
+                            if (batch != null)
+                                batch.Add(origin, distance < 0.001f ? Vector3.forward : ray / distance, Mathf.Max(0, distance - SpatialOcclusionEdges.TargetRayMarginM), renderer.transform,
+                                          SpatialSensorRayBatch.Kind.Area, sampleWeight, plan);
+                            else
                             {
-                                visibleProjectedArea += sampleWeight;
-                                result.visibleTargetAreaSampleCount++;
+                                SpatialOccluderIdentity blocker = FindFirstIdentityBlocker(origin, point, distance, renderer.transform, out _);
+                                plan.Accept(SpatialSensorRayBatch.Kind.Area, sampleWeight, null, blocker, float.PositiveInfinity);
                             }
-                            else AddBlocker(blockers, blocker);
                         }
                     }
                 }
         }
 
-        result.targetAreaInFovRatio = totalProjectedArea <= 0 ? 0 : projectedAreaInFov / totalProjectedArea;
-        result.visibleTargetAreaRatio = totalProjectedArea <= 0 ? 0 : visibleProjectedArea / totalProjectedArea;
-        result.blockers = new List<SpatialBlockerData>(blockers.Values).ToArray();
     }
 
     /// <summary>
@@ -300,25 +426,13 @@ public abstract partial class SpatialSensorViewBase : MonoBehaviour
     /// RaycastAll 命中先按距离排序，忽略目标自身及子物体；无标签碰撞体会继续略过，直到有身份标签的遮挡物或射线到头。
     /// </summary>
     private SpatialOccluderIdentity FindFirstIdentityBlocker(Vector3 origin, Vector3 point, float distance,
-                                                             Transform ignoredGeometry = null)
+                                                             Transform ignoredGeometry, out float hitDistanceM)
     {
-        Vector3 ray = point - origin;
+        hitDistanceM = float.PositiveInfinity;
         if (distance < 0.001f) return null;
-        RaycastHit[] hits = Physics.RaycastAll(origin, ray / distance, Mathf.Max(0, distance - 0.03f),
-                                                Physics.DefaultRaycastLayers, QueryTriggerInteraction.Ignore);
-        Array.Sort(hits, (a, b) => a.distance.CompareTo(b.distance));
-        for (int i = 0; i < hits.Length; i++)
-        {
-            if (ignoredGeometry != null && IsSameOrChild(hits[i].collider.transform, ignoredGeometry)) continue;
-            SpatialOccluderIdentity identity = hits[i].collider.GetComponentInParent<SpatialOccluderIdentity>();
-            if (identity != null) return identity;
-        }
-        return null;
-    }
-
-    private static bool IsSameOrChild(Transform candidate, Transform root)
-    {
-        return candidate == root || candidate.IsChildOf(root);
+        SpatialSensorRayBatch.CastSerial(origin, (point - origin) / distance, Mathf.Max(0, distance - SpatialOcclusionEdges.TargetRayMarginM),
+            SpatialSensorRayBatch.Kind.Marker, ignoredGeometry, out SpatialOccluderIdentity identity, out hitDistanceM);
+        return identity;
     }
 
     private static float Axis(Vector3 vector, int axis)
@@ -339,109 +453,52 @@ public abstract partial class SpatialSensorViewBase : MonoBehaviour
     /// 圆盘角半径取 0.2666°，共用 1 个中心点和 8 个圆周点。每个点取最近的任意碰撞体，不要求遮挡体带身份标签。
     /// 遮挡率 = 1 − 可见样点数 / 总样点数；零方向提前返回，此时没有样点。
     /// </summary>
-    private void MeasureSunVisibility(Vector3 sunDirection, SpatialSensorTelemetry result)
+    private void MeasureSunVisibility(Vector3 sunDirection, Calculation plan, SpatialSensorRayBatch batch)
     {
-        Vector3 sun = sunDirection.sqrMagnitude > 0.000001f ? sunDirection.normalized : Vector3.zero;
-        if (sun == Vector3.zero) return;
+        SpatialSensorTelemetry result = plan.result;
+        if (sunDirection.sqrMagnitude <= 0.000001f) return;
+        plan.result.sunSampleCount = SunDiskRingSamples + 1;
+        foreach (Vector3 direction in SunDiskRays(sunDirection.normalized))
+        {
+            Vector3 origin = transform.position + direction * 0.05f;
+            if (batch != null)
+                batch.Add(origin, direction, 10000f, null, SpatialSensorRayBatch.Kind.Sun, 0, plan);
+            else
+            {
+                Collider blocker = SpatialSensorRayBatch.CastSerial(origin, direction, 10000f,
+                    SpatialSensorRayBatch.Kind.Sun, null, out _, out _);
+                plan.Accept(SpatialSensorRayBatch.Kind.Sun, 0, blocker, null, float.PositiveInfinity);
+            }
+        }
+    }
+
+    internal float ForecastIllumination(Vector3 sun, bool earthShadow)
+    {
+        if (!configuration.warningEnabled || configuration.warningThreshold >= 1 || earthShadow) return 0;
+        float cosine = Mathf.Clamp01(Vector3.Dot(transform.forward.normalized, sun));
+        if (cosine <= configuration.warningThreshold) return 0;
+        int blocked = 0;
+        foreach (Vector3 direction in SunDiskRays(sun))
+        {
+            Vector3 origin = transform.position + direction * 0.05f;
+            if (!float.IsPositiveInfinity(ForecastRay(origin, origin + direction * 10000f, null, true))) blocked++;
+        }
+        return cosine * (1f - (float)blocked / (SunDiskRingSamples + 1));
+    }
+
+    private static IEnumerable<Vector3> SunDiskRays(Vector3 sun)
+    {
+        yield return sun;
         Vector3 reference = Mathf.Abs(Vector3.Dot(sun, Vector3.up)) < 0.9f ? Vector3.up : Vector3.right;
         Vector3 tangent = Vector3.Cross(sun, reference).normalized;
         Vector3 bitangent = Vector3.Cross(sun, tangent).normalized;
-        List<string> blockerIds = new List<string>();
-        result.sunSampleCount = SunDiskRingSamples + 1;
         float diskRadius = Mathf.Tan(SunAngularRadiusDeg * Mathf.Deg2Rad);
-
-        for (int i = 0; i < result.sunSampleCount; i++)
+        for (int i = 0; i < SunDiskRingSamples; i++)
         {
-            Vector3 rayDirection = sun;
-            if (i > 0)
-            {
-                float angle = (i - 1) * Mathf.PI * 2 / SunDiskRingSamples;
-                Vector3 offset = tangent * Mathf.Cos(angle) + bitangent * Mathf.Sin(angle);
-                rayDirection = (sun + offset * diskRadius).normalized;
-            }
-            Vector3 origin = transform.position + rayDirection * 0.05f;
-            RaycastHit[] hits = Physics.RaycastAll(origin, rayDirection, 10000f,
-                                                    Physics.DefaultRaycastLayers, QueryTriggerInteraction.Ignore);
-            Array.Sort(hits, (a, b) => a.distance.CompareTo(b.distance));
-            Collider blocker = null;
-            for (int hitIndex = 0; hitIndex < hits.Length; hitIndex++)
-            {
-                if (hits[hitIndex].distance <= 0.05f) continue;
-                blocker = hits[hitIndex].collider;
-                break;
-            }
-            if (blocker == null)
-            {
-                result.sunVisibleSampleCount++;
-                continue;
-            }
-            SpatialOccluderIdentity identity = blocker.GetComponentInParent<SpatialOccluderIdentity>();
-            string id = identity != null && !string.IsNullOrEmpty(identity.partId)
-                ? identity.partId : "UNIDENTIFIED:" + blocker.gameObject.name;
-            if (!blockerIds.Contains(id)) blockerIds.Add(id);
+            float angle = i * Mathf.PI * 2 / SunDiskRingSamples;
+            Vector3 offset = tangent * Mathf.Cos(angle) + bitangent * Mathf.Sin(angle);
+            yield return (sun + offset * diskRadius).normalized;
         }
-        result.sunBlockerIds = blockerIds.ToArray();
-        result.sunOcclusionRatio = result.sunSampleCount == 0 ? 0
-            : 1f - (float)result.sunVisibleSampleCount / result.sunSampleCount;
-    }
-
-    /// <summary>
-    /// 用离散的小角度试探，找一个几何点积更小的机械臂或本体调整建议。
-    /// 每次试 5° 到 90°、每 5° 一档、两个方向；并不实际转动场景，也不是连续优化。
-    /// 预测值 max(0, 朝向点积) 是几何照射近似；只有比当前最优低超过 0.001 才替换建议。
-    /// 机械臂绕其局部前向，机体试探绕列出的横滚/俯仰/偏航候选轴；无候选改善就保留初始提示。
-    /// </summary>
-    private string FindAttitudeRecommendation(Vector3 sunDirection, Quaternion bodyRotation, float current,
-                                              Transform[] adjustmentJoints)
-    {
-        float best = current;
-        string suggestion = "已达光照告警阈值；当前姿态范围内未找到改善方向";
-        if (adjustmentJoints != null)
-        {
-            for (int jointIndex = 0; jointIndex < adjustmentJoints.Length; jointIndex++)
-            {
-                Transform joint = adjustmentJoints[jointIndex];
-                if (joint == null || (transform != joint && !transform.IsChildOf(joint))) continue;
-                Quaternion jointRotation = joint.rotation;
-                for (int angle = 5; angle <= 90; angle += 5)
-                {
-                    for (int sign = -1; sign <= 1; sign += 2)
-                    {
-                        Quaternion delta = Quaternion.AngleAxis(sign * angle, Vector3.forward);
-                        Vector3 candidateForward = jointRotation * delta * Quaternion.Inverse(jointRotation)
-                                                   * transform.forward;
-                        float predicted = Mathf.Max(0, Vector3.Dot(candidateForward.normalized,
-                                                                   sunDirection.normalized));
-                        if (predicted >= best - 0.001f) continue;
-                        best = predicted;
-                        suggestion = string.Format(CultureInfo.InvariantCulture,
-                            "建议机械臂 J{0}{1} {2}°；几何照度预计降至 {3:P1}",
-                            jointIndex + 1, sign > 0 ? "+" : "-", angle, predicted);
-                    }
-                }
-            }
-        }
-
-        Vector3[] axes = { Vector3.right, Vector3.up, Vector3.forward };
-        string[] names = { "横滚", "俯仰", "偏航" };
-        for (int angle = 5; angle <= 90; angle += 5)
-        {
-            for (int axis = 0; axis < axes.Length; axis++)
-            {
-                for (int sign = -1; sign <= 1; sign += 2)
-                {
-                    Quaternion candidate = bodyRotation * Quaternion.AngleAxis(sign * angle, axes[axis]);
-                    Vector3 candidateForward = candidate * Quaternion.Inverse(bodyRotation) * transform.forward;
-                    float predicted = Mathf.Max(0, Vector3.Dot(candidateForward.normalized, sunDirection.normalized));
-                    if (predicted >= best - 0.001f) continue;
-                    best = predicted;
-                    suggestion = string.Format(CultureInfo.InvariantCulture,
-                        "建议航天器{0}{1} {2}°；几何照度预计降至 {3:P1}",
-                        names[axis], sign > 0 ? "+" : "-", angle, predicted);
-                }
-            }
-        }
-        return suggestion;
     }
 
     private static float Value(float[] values, int index)

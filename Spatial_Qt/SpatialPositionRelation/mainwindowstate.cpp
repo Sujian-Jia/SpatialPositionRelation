@@ -15,16 +15,6 @@
 #include <QStatusBar>
 #include <QTcpSocket>
 
-namespace {
-QJsonArray vectorArray(const QVector<QDoubleSpinBox *> &spins)
-{
-    QJsonArray values;
-    for (const auto *spin : spins)
-        values.append(spin->value());
-    return values;
-}
-}
-
 // 先读发布时的默认 JSON，再覆盖用户保存的设置，并按 ID 合并传感器配置。
 // JSON 是带字段名的数据文本格式；QJsonObject 按键存取，部分旧字段还有定向迁移逻辑。
 void MainWindow::loadConfig()
@@ -115,6 +105,17 @@ void MainWindow::loadConfig()
                     if (sensor.value("targetId").toString() == "DOCK-TARGET")
                         sensor["targetId"] = "ACTIVE_TARGET";
                     const QJsonObject defaults = entry.toObject();
+                    // Upgrade only the historical factory values for this installation.
+                    const auto savedAngles = sensor.value("localEulerDeg").toArray();
+                    const bool oldFactoryAngles = savedAngles == QJsonArray{0.0, 90.0, 0.0}
+                        || (id == "CRDS-PORT" && savedAngles == QJsonArray{-2.0, 70.0, 0.0});
+                    if ((id == "CRDS-PORT" || id == "TV-DOCK-WIDE" || id == "TV-DOCK-NARROW")
+                        && sensor.value("mount") == defaults.value("mount")
+                        && sensor.value("positionReference") == defaults.value("positionReference")
+                        && sensor.value("localPositionM").toArray() == QJsonArray{0.0, 0.0, 0.0}
+                        && oldFactoryAngles) {
+                        sensor["localEulerDeg"] = defaults.value("localEulerDeg");
+                    }
                     if (defaults.value("targetId").toString() == "GRAPPLE-FIXTURE"
                         && sensor.value("targetId").toString() == "ACTIVE_TARGET"
                         && sensor.value("mount") == defaults.value("mount")
@@ -184,23 +185,28 @@ void MainWindow::editSelectedSensor()
             m_sensorRotationSpins[i]->setValue(i < rotation.size() ? rotation[i].toDouble() : 0);
         }
         m_warningEnabled->setChecked(sensor.value("warningEnabled").toBool(true));
+        m_occlusionDistanceThreshold->setValue(sensor.value("occlusionDistanceThresholdM").toDouble());
+        m_occlusionAngleThreshold->setValue(sensor.value("occlusionAngleThresholdDeg").toDouble());
+        m_severeIlluminationThreshold->setValue(sensor.value("warningThreshold").toDouble(0.3) * 100);
         return;
     }
 }
 
-// 把编辑控件中的视场、安装偏移、姿态和告警开关写回选中传感器的 JSON 对象。
-// 局部位置三个数按 X/Y/Z 顺序存入配置；发送端字段名 localPositionM 表示传给 Unity 的单位是米。
-void MainWindow::applySensorEditor()
+// 只保存此次编辑的字段或 XYZ 分量，保留其他配置值的原始精度。
+void MainWindow::updateSelectedSensorField(const QString &field, const QJsonValue &value, int component)
 {
     const QString id = m_sensorCombo->currentData().toString();
     for (int i = 0; i < m_sensorConfigs.size(); ++i) {
         QJsonObject sensor = m_sensorConfigs[i].toObject();
         if (sensor.value("id").toString() != id) continue;
-        sensor["horizontalFovDeg"] = m_fovHorizontal->value();
-        sensor["verticalFovDeg"] = m_fovVertical->value();
-        sensor["localPositionM"] = vectorArray(m_sensorPositionSpins);
-        sensor["localEulerDeg"] = vectorArray(m_sensorRotationSpins);
-        sensor["warningEnabled"] = m_warningEnabled->isChecked();
+        if (component < 0) {
+            sensor[field] = value;
+        } else {
+            QJsonArray vector = sensor.value(field).toArray();
+            while (vector.size() < 3) vector.append(0.0);
+            vector.replace(component, value);
+            sensor[field] = vector;
+        }
         m_sensorConfigs.replace(i, sensor);
         return;
     }

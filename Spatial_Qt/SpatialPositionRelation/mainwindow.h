@@ -72,7 +72,7 @@ private:
     void showTelemetry(const QJsonObject &message);
     void updateSolarControls();
     void editSelectedSensor();
-    void applySensorEditor();
+    void updateSelectedSensorField(const QString &field, const QJsonValue &value, int component = -1);
     void saveConfig();
     void saveSelectedTelemetry();
     void captureFrame();
@@ -120,7 +120,6 @@ private:
     QLabel *m_stationAttitude = nullptr;
     QLabel *m_visitorAttitude = nullptr;
     QDoubleSpinBox *m_dynamicsSpeed = nullptr;
-    QLabel *m_sensorSummary = nullptr;
     QTableWidget *m_telemetryTable = nullptr;
     QLabel *m_demoStatus = nullptr;
     QLabel *m_wingStatus = nullptr;
@@ -153,6 +152,9 @@ private:
     QVector<QDoubleSpinBox *> m_sensorPositionSpins;
     QVector<QDoubleSpinBox *> m_sensorRotationSpins;
     QCheckBox *m_warningEnabled = nullptr;
+    QDoubleSpinBox *m_occlusionDistanceThreshold = nullptr;
+    QDoubleSpinBox *m_occlusionAngleThreshold = nullptr;
+    QDoubleSpinBox *m_severeIlluminationThreshold = nullptr;
     QPushButton *m_recordButton = nullptr;
 
     QTcpSocket *m_socket = nullptr;
