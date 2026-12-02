@@ -4,7 +4,7 @@
 
 ## 运行与操作
 
-双击本地 `dist/SpatialPositionRelation.exe`。右上角显示「Unity 就绪 · TCP 已连接」后可开始操作。发布包内含 Qt、Unity Player、原生动力学插件和默认参数。首次运行会将依赖解包到 `dist/.spatial-runtime/`。当发布目录位于 C 盘或无法建立缓存时，程序会查找可写的非 C 盘本地固定卷。
+从 [GitHub Releases](https://github.com/Sujian-Jia/SpatialPositionRelation/releases/latest) 下载 `SpatialPositionRelation.exe` 后双击。使用本地构建时，双击 `dist/SpatialPositionRelation.exe`。右上角显示「Unity 就绪 · TCP 已连接」后可开始操作。发布包内含 Qt、Unity Player、原生动力学插件和默认参数。首次运行会将依赖解包到 `dist/.spatial-runtime/`。当发布目录位于 C 盘或无法建立缓存时，程序会查找可写的非 C 盘本地固定卷。
 
 - 在「位置/机构」点击「播放」。可以暂停、继续、调整播放倍率和复位。演示中的七关节角取自同一帧原生状态。空闲时可用「测试关节角」查看本地装配响应，开始演示后回到原生角回显。
 - 在 Unity 总览内可同时勾选多路相机，双击子画面放大或还原。可切换固定和可拖动视角，也可在 Qt 开关视场锥和太阳矢量。太阳翼默认自动对日，可切到手动检查转轴。
@@ -18,7 +18,6 @@
 | `Spatial_Qt/` | Qt Widgets 工程、默认配置、Windows 启动器与打包脚本 |
 | `SpatialPositionRelation/` | Unity 工程、场景与参考模型、原生接口适配和回归脚本 |
 | `multibody_dynamics_7DOF/` | 本地交付的 C++ 动力学源码、Eigen 依赖及原生验证材料 |
-| `归档/` | 本地需求文档、参考工程、历史版本和验收证据 |
 | `dist/` | Windows 程序及运行缓存 |
 
 ```mermaid
@@ -37,7 +36,7 @@ flowchart LR
 
 构建环境为 Windows x64、Unity `2022.3.62f3`、Qt `6.12.0` MinGW x64、MinGW-w64 GCC `13.1`、CMake `3.16+`、PowerShell 7、Git、Git LFS 和 Python 3。工具路径集中在 `Spatial_Qt/build.ps1` 和 `SpatialPositionRelation/Native7Dof/build-native.ps1`，默认指向本机 `D:\Software` 下的安装。环境不同可调整这两个脚本的路径。
 
-GitHub 仓库分发 Qt、Unity 及适配层源码。克隆后拉取 Git LFS 模型，并将交付的 `multibody_dynamics_7DOF` 放到仓库根目录，保留其中的 `CMakeLists.txt` 和 `Eigen/`。Windows EXE、运行数据和验收原件由本地工作区提供。
+GitHub 仓库分发 Qt、Unity 及适配层源码。克隆后拉取 Git LFS 模型，并将交付的 `multibody_dynamics_7DOF` 放到仓库根目录，保留其中的 `CMakeLists.txt` 和 `Eigen/`。Windows EXE 随 GitHub Releases 分发，运行数据保存在本机。
 
 ```powershell
 git lfs pull
@@ -46,8 +45,6 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File .\Spatial_Qt\build.ps1
 
 构建依次执行原生自检与 `arm`、`station` 曲线基线比对、Unity 算法自检和 Win64 Player 构建、Qt Release 编译及封装。默认输出 `dist/SpatialPositionRelation.exe`，也可用 `-DistributionDirectory` 指定位置。构建日志保存在 `Spatial_Qt/SpatialPositionRelation/build/logs/`。
 
-## 验收与联调
+## 使用说明
 
-- 构建、使用和回归命令见 [构建与运行](SpatialPositionRelation/Docs/BUILD_AND_RUN.md)。
-- Qt 和 Unity 的消息字段见 [TCP 协议](SpatialPositionRelation/Docs/TCP_PROTOCOL.md)。
-- 任务书条款、实测结果和外部模块联调待办见 [任务书符合性核对](SpatialPositionRelation/Docs/任务书符合性核对.md) 与 [验收矩阵](SpatialPositionRelation/Docs/ACCEPTANCE_MATRIX.md)。文档引用的本机证据集中存于 `归档/验收证据/`。
+相机操作、数据保存和运行日志说明见 [Windows 使用指南](Spatial_Qt/SpatialPositionRelation/config/发布使用说明.md)。
