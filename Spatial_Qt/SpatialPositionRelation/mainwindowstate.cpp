@@ -300,6 +300,10 @@ void MainWindow::receiveMessage(const QByteArray &line)
         return;
     }
     if (!m_handshake) return;
+    if (type == "jointSample") {
+        if (m_captureJointSamples) saveJointSample(message, line);
+        return;
+    }
     if (type == "firstFrame" && !m_firstFrame) {
         m_firstFrame = true;
         startupEvent("first-frame", message.value("utc").toString());

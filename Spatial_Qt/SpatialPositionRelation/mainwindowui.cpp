@@ -15,6 +15,7 @@
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QPushButton>
+#include <QScrollBar>
 #include <QSlider>
 #include <QSignalBlocker>
 #include <cmath>
@@ -149,6 +150,7 @@ void MainWindow::buildUi()
         sendState();
     });
     connect(resetDemo, &QPushButton::clicked, this, [this] {
+        cancelJointCapture("工况已复位");
         m_demoActive = false;
         m_demoFinished = false;
         m_demoStarted = false;
@@ -348,18 +350,19 @@ void MainWindow::buildUi()
     for (int column = 0; column < headerHelp.size(); ++column)
         m_telemetryTable->horizontalHeaderItem(column)->setToolTip(headerHelp[column]);
     m_telemetryTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
-    m_telemetryTable->setSelectionBehavior(QAbstractItemView::SelectRows);
+    m_telemetryTable->setSelectionMode(QAbstractItemView::NoSelection);
     m_telemetryTable->setAlternatingRowColors(true);
-    m_telemetryTable->setStyleSheet("QTableWidget { background:#fff; alternate-background-color:#f5f7fb; color:#1c2834; }"
-        "QTableWidget::item:selected { background:#dceaff; }");
+    m_telemetryTable->setStyleSheet("QTableWidget { background:#fff; alternate-background-color:#f5f7fb; color:#1c2834; }");
     m_telemetryTable->verticalHeader()->hide();
-    m_telemetryTable->verticalHeader()->setDefaultSectionSize(23);
+    const int rowHeight = 2 * m_telemetryTable->fontMetrics().lineSpacing() + 6;
+    m_telemetryTable->verticalHeader()->setDefaultSectionSize(rowHeight);
     auto *tableHeader = m_telemetryTable->horizontalHeader();
     tableHeader->setSectionResizeMode(QHeaderView::Interactive);
     tableHeader->setStretchLastSection(true);
-    const QList<int> columnWidths = {88, 152, 114, 78, 78, 315, 165, 88, 85, 118, 112, 125, 89, 89, 190};
+    const QList<int> columnWidths = {170, 106, 144, 142, 175, 118, 120};
     for (int i = 0; i < columnWidths.size(); ++i) m_telemetryTable->setColumnWidth(i, columnWidths[i]);
-    m_telemetryTable->setFixedHeight(176);
+    m_telemetryTable->setFixedHeight(6 * rowHeight + tableHeader->sizeHint().height()
+        + m_telemetryTable->horizontalScrollBar()->sizeHint().height() + 2 * m_telemetryTable->frameWidth());
     viewLayout->addWidget(m_telemetryTable);
     m_mainSplitter->addWidget(viewPanel);
     m_mainSplitter->setStretchFactor(0, 0);
@@ -463,7 +466,7 @@ void MainWindow::clearJointPreview()
 }
 
 // 把 Unity 的 telemetry JSON 转成 Qt 表格文字、颜色和悬停提示，不在这里重新做空间射线计算。
-// 只显示当前 demoRunId 对应的轮次；可见率使用可见点数/总目标点数，未来遮挡预警则只在演示时标出。
+// 只显示当前 demoRunId 对应的轮次，每个敏感器用一行显示当前量测和预警。
 // 显示换算交给 TelemetryDisplay::row；当前光照比例在那里乘 100 变百分数，底层 JSON 仍保存 0 到 1 的比例。
 void MainWindow::showTelemetry(const QJsonObject &message)
 {
@@ -542,15 +545,10 @@ void MainWindow::showTelemetry(const QJsonObject &message)
     const QString chaserWings = describeWings("chaser", m_chaserHasWings);
     m_wingStatus->setText(QString("目标器 %1\n己方 %2").arg(targetWings, chaserWings));
     updateSolarControls();
-    struct OutputRow {
-        QStringList fields;
-        QString illuminationHelp;
-        bool warning;
-    };
-    QList<OutputRow> warnings;
-    QList<OutputRow> readings;
-    for (const auto &entry : sensors) {
-        const QJsonObject sensor = entry.toObject();
+    m_telemetryTable->setRowCount(sensors.size());
+    const QString chaserCraftId = message.value("chaserCraftId").toString();
+    for (int row = 0; row < sensors.size(); ++row) {
+        const QJsonObject sensor = sensors[row].toObject();
         const QString id = sensor.value("id").toString("unknown");
         m_lastTelemetry.insert(id, sensor);
         QString sensorName = id;
@@ -562,33 +560,17 @@ void MainWindow::showTelemetry(const QJsonObject &message)
             }
         }
         const bool hasForecast = sensor.value("trajectoryForecastAvailable").toBool();
-        const auto addWarnings = [&](const char *key, bool predicted) {
-            for (const auto &item : sensor.value(key).toArray()) {
-                const QStringList fields = TelemetryDisplay::warningRow(item.toObject(), sensorName, predicted);
-                if (!fields.isEmpty()) warnings.append({fields, {}, true});
-            }
-        };
-        addWarnings("warningConditions", false);
-        if (hasForecast) addWarnings("forecastWarningConditions", true);
-        auto fields = TelemetryDisplay::row(sensor, sensorName, message.value("chaserCraftId").toString(), m_demoActive || hasForecast);
-        fields[0] = native.value("timeSec").isDouble() ? QString::number(native.value("timeSec").toDouble(), 'f', 2) : "—";
-        readings.append({fields, TelemetryDisplay::illuminationHelp(sensor), false});
-    }
-    warnings.append(readings);
-    m_telemetryTable->setRowCount(warnings.size());
-    for (int row = 0; row < warnings.size(); ++row) {
-        const auto &reading = warnings[row];
-        for (int column = 0; column < m_telemetryTable->columnCount(); ++column) {
+        const auto cells = TelemetryDisplay::row(sensor, sensorName, chaserCraftId, m_demoActive || hasForecast);
+        for (int column = 0; column < TelemetryDisplay::ColumnCount; ++column) {
             auto *item = m_telemetryTable->item(row, column);
             if (!item) {
                 item = new QTableWidgetItem;
                 m_telemetryTable->setItem(row, column, item);
             }
-            const QString value = reading.fields.value(column);
-            item->setText(value);
-            item->setToolTip(column == 13 && !reading.illuminationHelp.isEmpty()
-                ? value + "% · " + reading.illuminationHelp : value);
-            item->setForeground(QColor(reading.warning ? "#b42318" : "#1c2834"));
+            const auto &cell = cells[column];
+            item->setText(cell.text);
+            item->setToolTip(cell.help.isEmpty() ? cell.text : cell.help);
+            item->setForeground(QColor(cell.warning ? "#b42318" : "#1c2834"));
         }
     }
 }

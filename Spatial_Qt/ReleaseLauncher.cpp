@@ -74,7 +74,7 @@ fs::path runtimeRoot(const fs::path &executable)
     wchar_t systemVolume[64]{};
     if (!GetVolumeNameForVolumeMountPointW(L"C:\\", systemVolume, 64))
         throw std::runtime_error("无法识别系统盘。");
-    const fs::path nearby = executable.parent_path().parent_path() / L".spatial-runtime";
+    const fs::path nearby = executable.parent_path() / L".spatial-runtime";
     if (writableRuntime(nearby, systemVolume)) return nearby;
     for (wchar_t drive = L'D'; drive <= L'Z'; ++drive) {
         const fs::path root(std::wstring(1, drive) + L":\\.spatial-runtime");
@@ -194,13 +194,23 @@ void writeSelection(const fs::path &path, const std::string &value)
         throw std::runtime_error("无法保存数据目录设置。");
 }
 
-DWORD startApplication(const fs::path &program, const fs::path &root)
+DWORD startApplication(const fs::path &program, const fs::path &root, const fs::path &legacyRoot)
 {
     const fs::path runtime = program.parent_path();
     const fs::path selection = root / L"data_root.txt";
     const fs::path qtSelection = runtime / L"config/data_root.txt";
     std::string configured = readSelection(selection);
-    if (configured.empty()) configured = (root / L"data").u8string();
+    if (configured.empty()) {
+        const fs::path data = root / L"data";
+        std::error_code error;
+        // Keep using the previous data location when updating an existing installation.
+        if (root != legacyRoot && !fs::exists(data, error) && fs::is_directory(legacyRoot, error)) {
+            configured = readSelection(legacyRoot / L"data_root.txt");
+            if (configured.empty() && fs::is_directory(legacyRoot / L"data", error))
+                configured = (legacyRoot / L"data").u8string();
+        }
+        if (configured.empty()) configured = data.u8string();
+    }
     if (readSelection(qtSelection) != configured) writeSelection(qtSelection, configured);
 
     int count = 0;
@@ -231,7 +241,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
     try {
         const fs::path executable = executablePath();
         const fs::path root = runtimeRoot(executable);
-        return static_cast<int>(startApplication(prepareRuntime(executable, root), root));
+        const fs::path legacyRoot = executable.parent_path().parent_path() / L".spatial-runtime";
+        return static_cast<int>(startApplication(prepareRuntime(executable, root), root, legacyRoot));
     } catch (const std::exception &error) {
         wchar_t message[2048]{};
         MultiByteToWideChar(CP_UTF8, 0, error.what(), -1, message, 2048);

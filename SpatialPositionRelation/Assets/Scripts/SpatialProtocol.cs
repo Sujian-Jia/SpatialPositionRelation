@@ -327,6 +327,18 @@ public sealed class SpatialOpticalPart
 }
 
 [Serializable]
+internal sealed class SpatialJointSampleMessage
+{
+    public string protocol = "SPR/1";
+    public string type = "jointSample";
+    public int captureVersion = 1;
+    public int demoRunId, sampleIndex, sampleCount, mode;
+    public double timeSec;
+    public double[] jointAnglesRad;
+    public float[] jointsDeg;
+}
+
+[Serializable]
 public sealed class SpatialDynamicsTelemetry
 {
     public double timeSec, portDistanceM, centerDistanceM, axialGapM, toolDistanceM, lockRequestSettingSec;

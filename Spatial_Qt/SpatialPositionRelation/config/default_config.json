@@ -29,8 +29,8 @@
       "verticalFovDeg": 32.0,
       "warningEnabled": true,
       "warningThreshold": 0.3,
-      "occlusionDistanceThresholdM": 0,
-      "occlusionAngleThresholdDeg": 0,
+      "occlusionDistanceThresholdM": 0.10,
+      "occlusionAngleThresholdDeg": 1.0,
       "targetId": "ACTIVE_TARGET",
       "sampleRadiusM": 0.35
     },
@@ -47,8 +47,8 @@
       "verticalFovDeg": 55.0,
       "warningEnabled": false,
       "warningThreshold": 0.3,
-      "occlusionDistanceThresholdM": 0,
-      "occlusionAngleThresholdDeg": 0,
+      "occlusionDistanceThresholdM": 0.10,
+      "occlusionAngleThresholdDeg": 1.0,
       "targetId": "ACTIVE_TARGET",
       "sampleRadiusM": 0.35
     },
@@ -65,8 +65,8 @@
       "verticalFovDeg": 55.0,
       "warningEnabled": false,
       "warningThreshold": 0.3,
-      "occlusionDistanceThresholdM": 0,
-      "occlusionAngleThresholdDeg": 0,
+      "occlusionDistanceThresholdM": 0.10,
+      "occlusionAngleThresholdDeg": 1.0,
       "targetId": "ACTIVE_TARGET",
       "sampleRadiusM": 0.35
     },
@@ -83,8 +83,8 @@
       "verticalFovDeg": 55.0,
       "warningEnabled": true,
       "warningThreshold": 0.3,
-      "occlusionDistanceThresholdM": 0,
-      "occlusionAngleThresholdDeg": 0,
+      "occlusionDistanceThresholdM": 0.05,
+      "occlusionAngleThresholdDeg": 0.5,
       "targetId": "GRAPPLE-FIXTURE",
       "sampleRadiusM": 0.015
     },
@@ -101,8 +101,8 @@
       "verticalFovDeg": 55.0,
       "warningEnabled": false,
       "warningThreshold": 0.3,
-      "occlusionDistanceThresholdM": 0,
-      "occlusionAngleThresholdDeg": 0,
+      "occlusionDistanceThresholdM": 0.05,
+      "occlusionAngleThresholdDeg": 0.5,
       "targetId": "GRAPPLE-FIXTURE",
       "sampleRadiusM": 0.015
     },
@@ -119,8 +119,8 @@
       "verticalFovDeg": 55.0,
       "warningEnabled": false,
       "warningThreshold": 0.3,
-      "occlusionDistanceThresholdM": 0,
-      "occlusionAngleThresholdDeg": 0,
+      "occlusionDistanceThresholdM": 0.05,
+      "occlusionAngleThresholdDeg": 0.5,
       "targetId": "GRAPPLE-FIXTURE",
       "sampleRadiusM": 0.015
     }

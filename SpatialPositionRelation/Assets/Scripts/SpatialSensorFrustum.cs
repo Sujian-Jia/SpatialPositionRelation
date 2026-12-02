@@ -4,9 +4,19 @@ public abstract partial class SpatialSensorViewBase
 {
     public bool ShowRays { get; set; }
     public float SensorVerticalFov => configuration == null ? 32 : Mathf.Clamp(configuration.verticalFovDeg, 1, 179);
-    public float OpticalAspect => configuration == null ? 1 :
-        Mathf.Tan(Mathf.Clamp(configuration.horizontalFovDeg, 1, 179) * Mathf.Deg2Rad * 0.5f)
-        / Mathf.Tan(Mathf.Clamp(configuration.verticalFovDeg, 1, 179) * Mathf.Deg2Rad * 0.5f);
+    public float OpticalAspect
+    {
+        get
+        {
+            if (configuration == null) return 1;
+            Vector2 tangent = ViewTangents();
+            return tangent.x / tangent.y;
+        }
+    }
+
+    private Vector2 ViewTangents() => new Vector2(
+        Mathf.Tan(Mathf.Clamp(configuration.horizontalFovDeg, 1, 179) * Mathf.Deg2Rad * 0.5f),
+        Mathf.Tan(SensorVerticalFov * Mathf.Deg2Rad * 0.5f));
 
     private const int ConeSegments = 64;
     private static readonly int[] ConeFaces = CreateConeFaces();
@@ -27,9 +37,8 @@ public abstract partial class SpatialSensorViewBase
         frustumSurface.enabled = ShowRays && configuration != null;
         if (!frustumSurface.enabled) return;
         float length = Mathf.Clamp(float.IsInfinity(frustumDistance) ? 18 : frustumDistance, 4, 50);
-        float x = length * Mathf.Tan(configuration.horizontalFovDeg * Mathf.Deg2Rad * 0.5f);
-        float y = length * Mathf.Tan(configuration.verticalFovDeg * Mathf.Deg2Rad * 0.5f);
-        Vector3 size = new Vector3(x, y, length);
+        Vector2 radius = length * ViewTangents();
+        Vector3 size = new Vector3(radius.x, radius.y, length);
         bool create = frustumMesh == null;
         if (create)
         {
@@ -46,7 +55,7 @@ public abstract partial class SpatialSensorViewBase
             {
                 float angle = i * (2f * Mathf.PI / ConeSegments);
                 coneVertices[i + 1] = ToMeshSpace(meshSpace,
-                    new Vector3(x * Mathf.Cos(angle), y * Mathf.Sin(angle), length));
+                    new Vector3(radius.x * Mathf.Cos(angle), radius.y * Mathf.Sin(angle), length));
             }
             frustumMesh.vertices = coneVertices;
             if (create) frustumMesh.triangles = ConeFaces;

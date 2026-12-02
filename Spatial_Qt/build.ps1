@@ -32,11 +32,6 @@ foreach ($tool in @($unityExe, $cmakeExe, $deployExe)) {
 }
 
 $releaseExe = Join-Path $releaseRoot 'SpatialPositionRelation.exe'
-if (Test-Path -LiteralPath $releaseRoot) {
-    $unexpected = @(Get-ChildItem -Force -LiteralPath $releaseRoot | Where-Object { $_.FullName -ne $releaseExe -or $_.PSIsContainer })
-    if ($unexpected.Count) { throw "Single-file output directory contains other items: $releaseRoot" }
-}
-
 $distRoot = Join-Path $qtRoot "build/release-payload/$stamp"
 
 function Invoke-CapturedProcess {

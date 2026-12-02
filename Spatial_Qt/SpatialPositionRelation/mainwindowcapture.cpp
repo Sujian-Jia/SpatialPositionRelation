@@ -13,6 +13,78 @@
 #include <QTcpSocket>
 #include <QTimer>
 
+void MainWindow::cancelJointCapture(const QString &reason)
+{
+    if (!m_jointCaptureFile) return;
+    m_jointCaptureFile->cancelWriting();
+    m_jointCaptureFile.reset();
+    startupEvent("joint-capture-incomplete", QString("run=%1 samples=%2/%3 %4")
+        .arg(m_jointCaptureRunId).arg(m_jointCaptureNextIndex).arg(m_jointCaptureSampleCount).arg(reason));
+    statusBar()->showMessage("七关节采集未完成：" + reason, 8000);
+}
+
+void MainWindow::saveJointSample(const QJsonObject &message, const QByteArray &line)
+{
+    const int runId = message.value("demoRunId").toInt(-1);
+    if (runId < 0 || runId != m_demoRunId) return;
+    const int index = message.value("sampleIndex").toInt(-1);
+    const int count = message.value("sampleCount").toInt(-1);
+    const double time = message.value("timeSec").toDouble(-1);
+    if (runId != m_jointCaptureRunId) {
+        cancelJointCapture("收到新工况");
+        m_jointCaptureRunId = runId;
+        m_jointCaptureNextIndex = 0;
+        m_jointCaptureSampleCount = count;
+        m_jointCaptureLastTime = -1;
+        if (index != 0 || count < 2 || time != 0.0) {
+            startupEvent("joint-capture-incomplete", "缺少有效的起点样本");
+            statusBar()->showMessage("七关节采集缺少起点，请复位后重新播放", 8000);
+            return;
+        }
+        const QString path = appDataPath("output/joint-samples/joints_" + RuntimeData::utcFileTimestamp()
+                                        + QString("_run%1.jsonl").arg(runId));
+        if (!path.isEmpty()) {
+            m_jointCaptureFile = std::make_unique<QSaveFile>(path);
+            if (!m_jointCaptureFile->open(QIODevice::WriteOnly)) {
+                startupEvent("joint-capture-incomplete", m_jointCaptureFile->errorString());
+                m_jointCaptureFile.reset();
+            }
+        }
+        if (!m_jointCaptureFile) {
+            statusBar()->showMessage("无法打开七关节采集文件，请检查数据目录并复位", 8000);
+            return;
+        }
+        startupEvent("joint-capture-started", path);
+    }
+    if (!m_jointCaptureFile) return;
+    const auto sevenNumbers = [&message](const QString &key) {
+        const auto angles = message.value(key).toArray();
+        if (angles.size() != 7) return false;
+        for (const auto &angle : angles)
+            if (!angle.isDouble()) return false;
+        return true;
+    };
+    if (message.value("captureVersion").toInt() != 1 || index != m_jointCaptureNextIndex ||
+        count != m_jointCaptureSampleCount || time <= m_jointCaptureLastTime ||
+        message.value("mode").toInt(-1) < 0 || !sevenNumbers("jointAnglesRad") || !sevenNumbers("jointsDeg")) {
+        cancelJointCapture("样本缺失或格式无效，请复位后重新播放");
+        return;
+    }
+    if (m_jointCaptureFile->write(line + '\n') != line.size() + 1) {
+        cancelJointCapture(m_jointCaptureFile->errorString());
+        return;
+    }
+    m_jointCaptureLastTime = time;
+    if (++m_jointCaptureNextIndex != m_jointCaptureSampleCount) return;
+
+    const QString path = m_jointCaptureFile->fileName();
+    const bool saved = m_jointCaptureFile->commit();
+    const QString result = saved ? path : m_jointCaptureFile->errorString();
+    m_jointCaptureFile.reset();
+    startupEvent(saved ? "joint-capture-complete" : "joint-capture-incomplete", result);
+    statusBar()->showMessage((saved ? "七关节逐点采集已保存：" : "无法保存七关节采集：") + result, 8000);
+}
+
 void MainWindow::saveSelectedTelemetry()
 {
     if (!requireWritableData()) return;

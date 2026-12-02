@@ -1,12 +1,19 @@
 #pragma once
-#include <QJsonArray>
 #include <QJsonObject>
 #include <QStringList>
+#include <array>
 
 namespace TelemetryDisplay {
+enum Column { Sensor, SunIncidence, VisibleArea, Occlusion, Blockers, ForecastInterval, Direction, ColumnCount };
+
+struct Cell {
+    QString text;
+    QString help;
+    bool warning = false;
+};
+using Row = std::array<Cell, ColumnCount>;
+
 QStringList headers();
 QStringList headerHelp();
-QStringList row(const QJsonObject &sensor, const QString &name, const QString &chaserCraftId, bool predicting);
-QStringList warningRow(const QJsonObject &condition, const QString &name, bool predicted);
-QString illuminationHelp(const QJsonObject &sensor);
+Row row(const QJsonObject &sensor, const QString &name, const QString &chaserCraftId, bool predicting);
 }

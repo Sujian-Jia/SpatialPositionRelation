@@ -70,6 +70,8 @@ public abstract class SpatialSimulationBase : MonoBehaviour
     private bool earthShadow;
     private SpatialDynamicsAdapter dynamics;
     private string dynamicsError;
+    private Action<SpatialDynamicsAdapter> jointSampleSink;
+    private bool jointCaptureStarted;
     private SpatialOcclusionForecast forecast;
     private bool forecastFailed;
     private const string GrappleTargetId = "GRAPPLE-FIXTURE";
@@ -152,6 +154,8 @@ public abstract class SpatialSimulationBase : MonoBehaviour
         Camera.onPostRender += RecordFirstFrame;
         try {
             dynamics = new SpatialDynamicsAdapter(craftById[SpatialDynamicsAdapter.StationId], craftById[SpatialDynamicsAdapter.VisitorId]);
+            if (Array.IndexOf(Environment.GetCommandLineArgs(), "-spatialCaptureJointSamples") >= 0)
+                jointSampleSink = SendJointSample;
         }
         catch (Exception exception) {
             dynamicsError = "7DOF 无法启动：" + exception.Message;
@@ -212,7 +216,12 @@ public abstract class SpatialSimulationBase : MonoBehaviour
                 int stopAtStep = SpatialDynamicsAdapter.TotalSteps;
                 if (state.demoRunId > 0 && state.demoRunId <= auditStopSteps.Length)
                     stopAtStep = auditStopSteps[state.demoRunId - 1];
-                if (dynamics.Advance(Time.unscaledDeltaTime, state.dynamicsSpeed, stopAtStep)) dynamics.Apply();
+                if (jointSampleSink != null && !jointCaptureStarted)
+                {
+                    jointCaptureStarted = true;
+                    SendJointSample(dynamics); // The session's start sample precedes the first Advance.
+                }
+                if (dynamics.Advance(Time.unscaledDeltaTime, state.dynamicsSpeed, stopAtStep, jointSampleSink)) dynamics.Apply();
             }
             catch (Exception exception) {
                 dynamicsError = "7DOF 运行中断：" + exception.Message;
@@ -278,6 +287,7 @@ public abstract class SpatialSimulationBase : MonoBehaviour
             {
                 ClearArmPreview();
                 demoStarted = false;
+                jointCaptureStarted = false;
                 if (dynamics != null)
                 {
                     dynamics.Reset();
@@ -638,6 +648,12 @@ public abstract class SpatialSimulationBase : MonoBehaviour
             stops[i] = step;
         }
         return stops;
+    }
+
+    private void SendJointSample(SpatialDynamicsAdapter source)
+    {
+        if (tcpBridge != null && tcpBridge.IsConnected)
+            tcpBridge.SendJson(JsonUtility.ToJson(source.JointSample(state.demoRunId)));
     }
 
     private void PublishTelemetry()

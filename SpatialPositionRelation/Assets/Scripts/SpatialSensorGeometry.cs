@@ -34,7 +34,7 @@ public abstract partial class SpatialSensorViewBase : MonoBehaviour
     /// 把配置文件里的传感器安装位置、角度和视场套用到当前场景对象。
     /// Transform 是场景物体的位置、旋转和父子层级；localPosition 和 localRotation 都相对父物体。
     /// 位置输入按米解释。模型安装点存在时通过父空间变换取得偏移，抵消模型层级的缩放，保留米制偏移。
-    /// 相机垂直视场限制到 1° 至 179°；宽高比另由配置角的半角正切求比，分母至少为 0.001。
+    /// 相机视场和宽高比取自与入场判定、视场绘制相同的配置半角。
     /// </summary>
     public void ApplyConfiguration(SpatialSensorConfig config, Transform mount, Transform installation = null)
     {
@@ -54,9 +54,8 @@ public abstract partial class SpatialSensorViewBase : MonoBehaviour
         if (sensorCamera != null)
         {
             sensorCamera.enabled = config.enabled;
-            sensorCamera.fieldOfView = Mathf.Clamp(config.verticalFovDeg, 1, 179);
-            sensorCamera.aspect = Mathf.Tan(config.horizontalFovDeg * Mathf.Deg2Rad * 0.5f)
-                                  / Mathf.Max(0.001f, Mathf.Tan(config.verticalFovDeg * Mathf.Deg2Rad * 0.5f));
+            sensorCamera.fieldOfView = SensorVerticalFov;
+            sensorCamera.aspect = OpticalAspect;
         }
     }
 
@@ -203,11 +202,6 @@ public abstract partial class SpatialSensorViewBase : MonoBehaviour
         return result;
     }
 
-    /// <summary>
-    /// 把每个样本换到传感器本地坐标，先判断是否落进视锥，再向目标发射遮挡射线。
-    /// 相机朝本地 +Z；边界公式是 z&gt;0、|x|≤z·tan(水平半视场)、|y|≤z·tan(垂直半视场)。
-    /// 离原点小于 0.001 米时直接视为可见，且不更新最近距离；无合格距离时保留正无穷，画线代码另给默认值。
-    /// </summary>
     internal bool DistanceWarning(float distanceM) => configuration.warningEnabled &&
         configuration.occlusionDistanceThresholdM > 0 && distanceM < configuration.occlusionDistanceThresholdM;
 
@@ -232,14 +226,14 @@ public abstract partial class SpatialSensorViewBase : MonoBehaviour
         return new Vector2Int(inView, inView - visible);
     }
 
-    private Vector2 ViewTangents() => new Vector2(
-        Mathf.Tan(Mathf.Clamp(configuration.horizontalFovDeg, 1, 179) * Mathf.Deg2Rad * 0.5f),
-        Mathf.Tan(Mathf.Clamp(configuration.verticalFovDeg, 1, 179) * Mathf.Deg2Rad * 0.5f));
-
-    private bool IsMarkerInFov(Vector3 point, Vector2 tangent)
+    private bool IsPointInFov(Vector3 point, Vector2 tangent)
     {
-        Vector3 local = transform.InverseTransformPoint(point);
-        return local.z > 0 && Mathf.Abs(local.x) <= local.z * tangent.x && Mathf.Abs(local.y) <= local.z * tangent.y;
+        // Optical coordinates use metres and share the cone's orientation, independent of mount scale.
+        Vector3 local = transform.InverseTransformDirection(point - transform.position);
+        if (local.z <= 0) return false;
+        float x = local.x / (local.z * tangent.x);
+        float y = local.y / (local.z * tangent.y);
+        return x * x + y * y <= 1f;
     }
 
     private float MeasureOcclusionAngle(Vector3[] points, Transform ignore, int inView, float nearestBlockerM, float limitDeg)
@@ -251,7 +245,7 @@ public abstract partial class SpatialSensorViewBase : MonoBehaviour
         Vector3 origin = transform.position;
         float minimum = float.PositiveInfinity;
         foreach (Vector3 point in points)
-            if (IsMarkerInFov(point, tangent))
+            if (IsPointInFov(point, tangent))
                 minimum = Mathf.Min(minimum, OcclusionEdges.Measure(origin, point - origin, ignore, Mathf.Min(minimum, limitDeg)));
         return minimum;
     }
@@ -267,7 +261,7 @@ public abstract partial class SpatialSensorViewBase : MonoBehaviour
         visibleCount = 0;
         foreach (Vector3 point in samplePoints)
         {
-            if (!IsMarkerInFov(point, tangent)) continue;
+            if (!IsPointInFov(point, tangent)) continue;
             inFovCount++;
             Vector3 ray = point - transform.position;
             float distance = ray.magnitude;
@@ -308,6 +302,7 @@ public abstract partial class SpatialSensorViewBase : MonoBehaviour
     private void MeasureProjectedTargetArea(Renderer[] targetRenderers, Calculation plan, SpatialSensorRayBatch batch)
     {
         SpatialSensorTelemetry result = plan.result;
+        Vector2 tangent = ViewTangents();
         Vector3[] unitAxes = { Vector3.right, Vector3.up, Vector3.forward };
 
         foreach (Renderer renderer in SelectProjectedAreaRenderers(targetRenderers))
@@ -342,7 +337,7 @@ public abstract partial class SpatialSensorViewBase : MonoBehaviour
 
                             plan.totalArea += sampleWeight;
                             result.targetProjectedAreaSampleCount++;
-                            if (!IsPointInFov(point)) continue;
+                            if (!IsPointInFov(point, tangent)) continue;
                             plan.areaInFov += sampleWeight;
                             result.targetAreaInFovSampleCount++;
                             Vector3 origin = transform.position;
@@ -395,19 +390,6 @@ public abstract partial class SpatialSensorViewBase : MonoBehaviour
             }
         }
         return selected;
-    }
-
-    /// <summary>
-    /// 只判断一个世界点是否位于传感器前方的矩形视场锥中，不检查它是否被遮住。
-    /// 逆变换到传感器本地坐标后与水平、垂直半视场正切比较；正好落在边界仍算在视场内。
-    /// </summary>
-    private bool IsPointInFov(Vector3 point)
-    {
-        Vector3 local = transform.InverseTransformPoint(point);
-        float hTangent = Mathf.Tan(Mathf.Clamp(configuration.horizontalFovDeg, 1, 179) * Mathf.Deg2Rad * 0.5f);
-        float vTangent = Mathf.Tan(Mathf.Clamp(configuration.verticalFovDeg, 1, 179) * Mathf.Deg2Rad * 0.5f);
-        return local.z > 0 && Mathf.Abs(local.x) <= local.z * hTangent
-               && Mathf.Abs(local.y) <= local.z * vTangent;
     }
 
     private static void AddBlocker(Dictionary<string, SpatialBlockerData> destination, SpatialOccluderIdentity hit)

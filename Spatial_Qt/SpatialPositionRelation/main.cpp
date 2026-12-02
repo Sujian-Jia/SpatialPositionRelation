@@ -19,6 +19,8 @@ int main(int argc, char *argv[])
     parser.addHelpOption();
     QCommandLineOption rootOption("data-root", "使用指定非 C 盘数据目录", "directory");
     parser.addOption(rootOption);
+    QCommandLineOption jointCaptureOption("capture-joint-samples", "保存演示的每个原生七关节采样点");
+    parser.addOption(jointCaptureOption);
     parser.process(app);
 
     QString input = RuntimeData::requestedRoot(parser.value(rootOption));
@@ -51,7 +53,7 @@ int main(int argc, char *argv[])
     }
     if (picked && !RuntimeData::storeRoot(root, error))
         QMessageBox::information(nullptr, "数据目录仅本次生效", error);
-    MainWindow window(root);
+    MainWindow window(root, parser.isSet(jointCaptureOption));
     window.show();
     return app.exec();
 }

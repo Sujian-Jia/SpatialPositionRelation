@@ -173,7 +173,8 @@ public sealed class SpatialDynamicsAdapter : IDisposable
         session = IntPtr.Zero;
     }
 
-    public bool Advance(double wallSeconds, double speed, int stopAtStep = TotalSteps)
+    public bool Advance(double wallSeconds, double speed, int stopAtStep = TotalSteps,
+        Action<SpatialDynamicsAdapter> onSample = null)
     {
         if (steps >= stopAtStep || Finished || speed <= 0) return false;
         pendingSeconds += wallSeconds * speed;
@@ -191,6 +192,7 @@ public sealed class SpatialDynamicsAdapter : IDisposable
             if (steps % SampleSteps == 0)
             {
                 ReadSample();
+                onSample?.Invoke(this);
                 newFrame = true;
             }
             if ((Stopwatch.GetTimestamp() - started) * 1000 / Stopwatch.Frequency >= 8) break;
@@ -230,13 +232,25 @@ public sealed class SpatialDynamicsAdapter : IDisposable
         }
     }
 
+    internal SpatialJointSampleMessage JointSample(int demoRunId) => new SpatialJointSampleMessage {
+        demoRunId = demoRunId, sampleIndex = steps / SampleSteps, sampleCount = TotalSteps / SampleSteps + 1,
+        timeSec = TimeSec, mode = (int)frame[Mode], jointAnglesRad = CopyJointAngles(), jointsDeg = JointDegrees
+    };
+
+    private double[] CopyJointAngles()
+    {
+        var angles = new double[JointDegrees.Length];
+        Array.Copy(frame, Q + 7, angles, 0, angles.Length);
+        return angles;
+    }
+
     public SpatialDynamicsTelemetry Telemetry()
     {
         var result = new SpatialDynamicsTelemetry {
             timeSec = frame[TimeIndex], mode = (int)frame[Mode],
             portDistanceM = frame[PortDistance], centerDistanceM = frame[CenterDistance],
             axialGapM = frame[Gap], toolDistanceM = frame[ToolDistance], lockRequestSettingSec = frame[LockRequestSetting],
-            jointAnglesRad = new double[7], eventTimesSec = new double[6],
+            jointAnglesRad = CopyJointAngles(), eventTimesSec = new double[6],
             stationCenter = ReadPose(frame, Q), visitorCenter = ReadPose(frame, Q + 32),
             stationPort = ReadPose(frame, StationPort), visitorPort = ReadPose(frame, VisitorPort),
             stationPortVelocity = Polar(frame, StationPortVelocity), visitorPortVelocity = Polar(frame, VisitorPortVelocity),
@@ -258,7 +272,6 @@ public sealed class SpatialDynamicsAdapter : IDisposable
             result.linkStarts[i] = station.armSourceMeshes[i].TransformPoint(station.armSourceNear[i]);
             result.linkEnds[i] = station.armSourceMeshes[i].TransformPoint(station.armSourceFar[i]);
         }
-        Array.Copy(frame, Q + 7, result.jointAnglesRad, 0, 7);
         Array.Copy(frame, Events, result.eventTimesSec, 0, 6);
         return result;
     }

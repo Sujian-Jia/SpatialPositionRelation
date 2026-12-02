@@ -42,6 +42,7 @@ void MainWindow::startUnity()
 {
     if (m_closing || m_unityProcess->state() != QProcess::NotRunning) return;
     m_startupClock.restart();
+    m_jointCaptureRunId = -1;
     m_startupFailed = m_handshake = m_firstFrame = m_firstTelemetry = false;
     m_restartUnity->hide();
     const QString appDir = QCoreApplication::applicationDirPath();
@@ -84,6 +85,7 @@ void MainWindow::startUnity()
                           "-popupwindow", "-screen-width", QString::number(qMax(1, initialWidth)),
                           "-screen-height", QString::number(qMax(1, initialHeight)),
                           "-spatialPort", QString::number(m_unityPort), "-spatialToken", m_instanceToken};
+    if (m_captureJointSamples) arguments << "-spatialCaptureJointSamples";
     auto environment = QProcessEnvironment::systemEnvironment();
     if (!m_playerLog.isEmpty()) {
         arguments << "-logFile" << m_playerLog;
@@ -257,6 +259,7 @@ void MainWindow::closeEvent(QCloseEvent *event)
 // 1800 毫秒后仅在同一令牌的进程还活着时 kill，防止过时定时器误杀重启后的新实例。
 void MainWindow::stopUnity()
 {
+    cancelJointCapture("Unity 正在关闭");
     m_connectTimer->stop();
     m_viewportSyncTimer->stop();
     m_sendTimer->stop();

@@ -1,5 +1,8 @@
 using System;
 using System.Reflection;
+using System.IO;
+using System.Linq;
+using UnityEditor.SceneManagement;
 using UnityEditor;
 using UnityEngine;
 
@@ -73,6 +76,7 @@ public static class SpatialAlgorithmSelfTest
             VerifyWarningAngle(sensor, targetObject);
             VerifyFrustumOpticalFrame();
             VerifyOrbitAndCoordinateAdapter();
+            VerifyConeAdmission(sensor, targetObject);
             Debug.Log("SPATIAL_ALGORITHM_TESTS_OK fov=pass visible=pass targetExclusion=pass targetArea=pass partialBlock=pass fullBlock=pass identity=pass orbit=pass axisAdapter=pass lightWarning=pass sunOcclusion=pass warningDistance=pass warningAngle=pass warningStrictEdges=pass multipleWarningConditions=pass opticalFrame=pass");
         }
         finally
@@ -80,6 +84,101 @@ public static class SpatialAlgorithmSelfTest
             if (blockerObject != null) UnityEngine.Object.DestroyImmediate(blockerObject);
             UnityEngine.Object.DestroyImmediate(sensorObject);
             UnityEngine.Object.DestroyImmediate(targetObject);
+        }
+    }
+
+    // Batch evidence collection. A real native session and the demo's Transform bindings are used.
+    // Single-sample stepping is isolated here because the application's normal TCP output is throttled.
+    public static void RecordNativeJointTrace()
+    {
+        string output = Environment.GetEnvironmentVariable("SPATIAL_JOINT_TRACE_PATH");
+        if (string.IsNullOrWhiteSpace(output))
+            throw new InvalidOperationException("Set SPATIAL_JOINT_TRACE_PATH for the batch trace.");
+        EditorSceneManager.OpenScene("Assets/Scenes/SpatialDemo.unity");
+        var simulation = UnityEngine.Object.FindObjectOfType<SpatialSimulation>();
+        var station = simulation.craft.Single(craft => craft.craftId == SpatialDynamicsAdapter.StationId);
+        var visitor = simulation.craft.Single(craft => craft.craftId == SpatialDynamicsAdapter.VisitorId);
+        using var adapter = new SpatialDynamicsAdapter(station, visitor);
+        using var trace = new StreamWriter(output);
+        double sampleSeconds = SpatialDynamicsAdapter.SampleSeconds;
+        int sampleCount = (int)Math.Round(SpatialDynamicsAdapter.EndTime / sampleSeconds);
+        int count = 0;
+        for (int index = 0; index <= sampleCount; index++)
+        {
+            if (index != 0)
+            {
+                bool ready = adapter.Advance(sampleSeconds, 1);
+                while (!ready) ready = adapter.Advance(0, 1);
+                adapter.Apply();
+            }
+            double time = adapter.TimeSec;
+            if ((int)Math.Round(time / sampleSeconds) != index)
+                throw new InvalidOperationException($"Missing Unity sample {index}; module time is {time:R} s.");
+            var sample = new SpatialTelemetryMessage {
+                seq = index + 1, dynamics = adapter.Telemetry(), jointsDeg = adapter.JointDegrees
+            };
+            trace.WriteLine(JsonUtility.ToJson(sample));
+            count++;
+        }
+        Debug.Log($"SPATIAL_JOINT_TRACE_OK samples={count} throughSec={adapter.TimeSec:R}");
+    }
+
+    private static void VerifyConeAdmission(SpatialSensorView sensor, GameObject target)
+    {
+        sensor.transform.SetPositionAndRotation(Vector3.zero, Quaternion.identity);
+        var area = GameObject.CreatePrimitive(PrimitiveType.Cube);
+        try
+        {
+            var forecast = typeof(SpatialSensorViewBase).GetMethod("ForecastOcclusion",
+                BindingFlags.Instance | BindingFlags.NonPublic);
+            bool allPassed = true;
+            foreach (float horizontal in new[] { 32f, 55f })
+            {
+                const float vertical = 32f;
+                float x = Mathf.Tan(horizontal * Mathf.Deg2Rad * 0.5f);
+                float y = Mathf.Tan(vertical * Mathf.Deg2Rad * 0.5f);
+                sensor.configuration = new SpatialSensorConfig {
+                    enabled = true, horizontalFovDeg = horizontal, verticalFovDeg = vertical,
+                    warningEnabled = true, occlusionAngleThresholdDeg = 20
+                };
+                area.transform.position = new Vector3(0.8f * x, 0.8f * y, 1);
+                area.transform.localScale = Vector3.one * (0.01f * y);
+                Physics.SyncTransforms();
+                Renderer[] renderers = { area.GetComponent<Renderer>() };
+                void Check(string label, Vector3 point, bool expectedInView)
+                {
+                    Vector3[] markers = { point };
+                    var live = sensor.Calculate(target.transform, markers, Vector3.zero, false,
+                        Quaternion.identity, 1, targetRenderers: renderers);
+                    object[] arguments = { markers, null, 0f, 0f };
+                    var predicted = (Vector2Int)forecast.Invoke(sensor, arguments);
+                    int expected = expectedInView ? 1 : 0;
+                    float predictedAngle = (float)arguments[3];
+                    bool angleSkipped = !live.occlusionAngleAvailable && float.IsPositiveInfinity(predictedAngle);
+                    bool passed = live.inFovCount == expected && predicted.x == expected &&
+                        live.targetProjectedAreaSampleCount > 0 && live.targetAreaInFovSampleCount == 0 &&
+                        (expectedInView || angleSkipped);
+                    Debug.Log($"SPATIAL_CONE_ADMISSION horizontalDeg={horizontal:R} verticalDeg={vertical:R} " +
+                        $"point={label} metres=({point.x:R},{point.y:R},{point.z:R}) expected={expected} " +
+                        $"live={live.inFovCount} forecast={predicted.x} angleSkipped={angleSkipped} " +
+                        $"area={live.targetAreaInFovSampleCount}/{live.targetProjectedAreaSampleCount} " +
+                        $"areaRatio={live.targetAreaInFovRatio:R} passed={passed}");
+                    allPassed &= passed;
+                }
+
+                Check("inside", new Vector3(0.45f * x, 0.55f * y, 1), true);
+                Check("horizontal-boundary", new Vector3(x, 0, 1), true);
+                Check("vertical-boundary", new Vector3(0, y, 1), true);
+                foreach (int signX in new[] { -1, 1 })
+                foreach (int signY in new[] { -1, 1 })
+                    Check($"outside-corner-{signX}-{signY}", new Vector3(signX * 0.8f * x, signY * 0.8f * y, 1), false);
+                Check("behind", Vector3.back, false);
+            }
+            Require(allPassed, "ConeAdmission", "live/forecast markers and projected corner area");
+        }
+        finally
+        {
+            UnityEngine.Object.DestroyImmediate(area);
         }
     }
 

@@ -11,6 +11,7 @@
 #include <memory>
 
 class QLockFile;
+class QSaveFile;
 
 class QCheckBox;
 class QCloseEvent;
@@ -35,7 +36,7 @@ class MainWindow : public QMainWindow
     Q_OBJECT
 
 public:
-    explicit MainWindow(const QString &dataRoot, QWidget *parent = nullptr);
+    explicit MainWindow(const QString &dataRoot, bool captureJointSamples = false, QWidget *parent = nullptr);
     ~MainWindow() override;
 
 protected:
@@ -75,6 +76,8 @@ private:
     void updateSelectedSensorField(const QString &field, const QJsonValue &value, int component = -1);
     void saveConfig();
     void saveSelectedTelemetry();
+    void saveJointSample(const QJsonObject &message, const QByteArray &line);
+    void cancelJointCapture(const QString &reason);
     void captureFrame();
     void recordFrame();
     void requestSensorFrame(const QString &id, bool recording);
@@ -101,6 +104,12 @@ private:
     std::unique_ptr<QLockFile> m_sessionLock;
     std::unique_ptr<QLockFile> m_retiredSessionLock;
     QLabel *m_dataStatus = nullptr;
+    const bool m_captureJointSamples;
+    std::unique_ptr<QSaveFile> m_jointCaptureFile;
+    int m_jointCaptureRunId = -1;
+    int m_jointCaptureNextIndex = 0;
+    int m_jointCaptureSampleCount = 0;
+    double m_jointCaptureLastTime = 0;
     bool m_relaunchUnity = false;
     bool m_rotatePlayer = false;
     int m_logGuardTicks = 0;

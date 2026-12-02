@@ -4,16 +4,22 @@
 
 双击 `dist` 下的 [SpatialPositionRelation.exe](../../dist/SpatialPositionRelation.exe)。等待右上角显示「Unity 就绪 · TCP 已连接」。在「位置/机构」点击「播放」可运行 80 秒工况。
 
-构建 `20261130_171909_292`，`dist` 仅交付一个 EXE。程序内含 Qt、Unity、原生插件和默认 JSON，首次打开自动释放到发布目录外的非 C 盘缓存。本机缓存和用户数据分别在 `.spatial-runtime` 与 `.spatial-runtime/data`。右上角「运行状态」可查看实际数据目录和中文运行记录。 [交付清单](../../归档/验收证据/第七轮/切换新模块/正式版/dist-交付清单.json) · [无参数启动画面](../../归档/验收证据/第七轮/切换新模块/正式版/正式版-无参数启动.jpg) · [解包文件核验](../../归档/验收证据/第七轮/切换新模块/正式版/正式解包哈希复核.json)
+EXE 内含 Qt、Unity、原生插件和默认 JSON。首次打开时优先在 `dist/.spatial-runtime/` 解包，启动时可回退至可写的非 C 盘缓存。右上角「运行状态」可查看用户数据目录和中文运行记录。 [整理后构建与运行证据](../../归档/验收证据/2026-12-02工作区整理/README.md)
 
-复验预警时，从初态进入「敏感器」，选择「对接电视相机 B」，把遮挡角阈值设为 1.00° 并启用预警。按 Enter 或离开输入框后生效。出厂安装参数的 0.00 s 可看到底表出红色「0.28° < 1.00°」预警。当前与未来条件都在同一张表，按触发时刻排序。 [实际预警画面](../../归档/验收证据/第七轮/切换新模块/发布候选/Qt-角度预警.jpg) · [两次运行的三类预警报文](../../归档/验收证据/第七轮/切换新模块/正式版/player-verified/warning-examples.json)
+在「敏感器」选定设备后，可分别编辑三个预警阈值和开关。点「保存参数」保留本次配置。已有保存值优先。底表中每个敏感器占一行。红字分别提示当前与预计的遮挡或强光预警。将鼠标停在红字上可查看触发值、阈值、预计触发时间和调整建议。 [出厂初值及复验](../../归档/验收证据/v8_底表与初始阈值回源/README.md)
+
+需要留档七关节原生采样时，在项目根目录运行专用采集入口。点击「播放」并运行至终态，在指定数据目录的 `output/joint-samples` 获取完整 JSONL。
+
+```powershell
+& .\dist\SpatialPositionRelation.exe --capture-joint-samples --data-root 'D:\Project\261121SpatialPositionRelation\Spatial_Qt\SpatialPositionRelation\build\joint-capture'
+```
 
 ## 从源码构建
 
-需要 Qt 6.12.0 MinGW x64、Unity 2022.3.62f3、CMake、Git、Python 3、原生计算交付及已导入的参考模型。在项目根目录运行下列命令。脚本编译原生 DLL 并比对基线，运行 Unity 算法自检并生成 Win64 Player，构建 Qt Release，再封装单个 EXE。发布目录应为空或仅有上次构建的 EXE。更新发布前关闭运行中的版本。
+需要 Qt 6.12.0 MinGW x64、Unity 2022.3.62f3、CMake、Git、Python 3、原生计算交付及已导入的参考模型。在项目根目录运行下列命令。脚本编译原生 DLL 并比对基线，运行 Unity 算法自检并生成 Win64 Player，构建 Qt Release，再封装单个 EXE。发布目录可保留运行缓存及其他交付文件。更新发布前关闭运行中的版本。
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File Spatial_Qt\build.ps1
+pwsh -NoProfile -ExecutionPolicy Bypass -File .\Spatial_Qt\build.ps1
 ```
 
 另建候选文件时可使用 `-DistributionDirectory`。构建日志及载荷清单位于 `Spatial_Qt/SpatialPositionRelation/build/logs`。用于源码回归的暂存载荷位于 `Spatial_Qt/SpatialPositionRelation/build/release-payload/<构建号>`。 [正式构建记录](../../归档/验收证据/第七轮/切换新模块/正式版/build-summary-20261130_171909_292.log)

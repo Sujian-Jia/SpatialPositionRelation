@@ -6,6 +6,7 @@
 #include <QLockFile>
 #include <QProcess>
 #include <QPushButton>
+#include <QSaveFile>
 #include <QStatusBar>
 #include <QTcpSocket>
 #include <QTimer>
@@ -17,7 +18,8 @@
 // 构造 Qt 主窗口，读取数据和配置，连接 TCP、Unity 子进程、定时器与界面控件。
 // 这是 C++ 构造函数；冒号后的初始化列表先初始化 QMainWindow 父类。
 // connect 把信号（事件）接到槽（响应函数或 lambda）；定时器到期时由 Qt 事件循环调用对应工作。
-MainWindow::MainWindow(const QString &dataRoot, QWidget *parent) : QMainWindow(parent)
+MainWindow::MainWindow(const QString &dataRoot, bool captureJointSamples, QWidget *parent)
+    : QMainWindow(parent), m_captureJointSamples(captureJointSamples)
 {
     QCoreApplication::setOrganizationName("SpatialPositionRelation");
     QCoreApplication::setApplicationName("SpatialPositionRelation");
@@ -29,6 +31,10 @@ MainWindow::MainWindow(const QString &dataRoot, QWidget *parent) : QMainWindow(p
     statusBar()->addPermanentWidget(m_dataStatus);
     updateDataStatus();
     loadConfig();
+    if (m_captureJointSamples) {
+        startupEvent("joint-capture-enabled");
+        statusBar()->showMessage("七关节逐点采集已启用，点击播放开始采集", 8000);
+    }
 
     m_socket = new QTcpSocket(this);
     connect(m_socket, &QTcpSocket::connected, this, [this] {
@@ -36,6 +42,7 @@ MainWindow::MainWindow(const QString &dataRoot, QWidget *parent) : QMainWindow(p
         updateStartupStatus();
     });
     connect(m_socket, &QTcpSocket::disconnected, this, [this] {
+        cancelJointCapture("Unity 通信已断开");
         m_receiveBuffer.clear();
         m_pendingFrameSequence = 0;
         m_handshake = false;
