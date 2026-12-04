@@ -2,6 +2,10 @@
 
 用于验证在轨交会对接工况中的相对位姿、敏感器视场、遮挡与光照算法。应用在 Windows 上用 Qt 提供操作界面，在右侧嵌入 Unity 三维视图。默认 `arm` 工况持续 80 秒，覆盖来访器接近、机械臂抓捕和搬运、端口接触、锁紧及分离。
 
+![Windows 发布版的实际运行界面，包含 Qt 操作面板、Unity 三维总览、两路相机画面和敏感器遥测表](Spatial_Qt/docs/runtime-screenshot.jpg)
+
+*默认 `arm` 工况在 51.48 秒时的对接画面。*
+
 ## 运行与操作
 
 从 [GitHub Releases](https://github.com/Sujian-Jia/SpatialPositionRelation/releases/latest) 下载 `SpatialPositionRelation.exe` 后双击。使用本地构建时，双击 `dist/SpatialPositionRelation.exe`。右上角显示「Unity 就绪 · TCP 已连接」后可开始操作。发布包内含 Qt、Unity Player、原生动力学插件和默认参数。首次运行会将依赖解包到 `dist/.spatial-runtime/`。当发布目录位于 C 盘或无法建立缓存时，程序会查找可写的非 C 盘本地固定卷。
