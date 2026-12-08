@@ -27,7 +27,8 @@ public abstract partial class SpatialSensorViewBase : MonoBehaviour
 
     private Transform installationPoint;
     private float frustumDistance = 18;
-    public Func<Vector3, Vector3, Transform, bool, float> ForecastRay { private get; set; }
+    internal delegate float ForecastRaycast(Vector3 origin, Vector3 endpoint, Transform ignore, bool sun, out SpatialOccluderIdentity hitPart);
+    internal ForecastRaycast ForecastRay { private get; set; }
     internal SpatialOcclusionEdges OcclusionEdges { private get; set; }
 
     /// <summary>
@@ -85,6 +86,7 @@ public abstract partial class SpatialSensorViewBase : MonoBehaviour
         internal bool earthShadow, valid;
         internal float totalArea, areaInFov, visibleArea, minimumDistance;
         internal float nearestBlockerM = float.PositiveInfinity;
+        internal SpatialOccluderIdentity nearestBlocker;
         internal Vector3[] markerPoints;
         internal Transform markerIgnore;
 
@@ -112,7 +114,7 @@ public abstract partial class SpatialSensorViewBase : MonoBehaviour
             {
                 AddBlocker(blockers, identity);
                 if (kind == SpatialSensorRayBatch.Kind.Marker)
-                    nearestBlockerM = Mathf.Min(nearestBlockerM, distance);
+                    RetainNearest(distance, identity, ref nearestBlockerM, ref nearestBlocker);
             }
             else if (kind == SpatialSensorRayBatch.Kind.Marker) result.visibleCount++;
             else
@@ -143,7 +145,7 @@ public abstract partial class SpatialSensorViewBase : MonoBehaviour
         result.totalPointCount = samplePoints.Length;
         result.pointKind = pointKind;
         MeasureMarkerVisibility(samplePoints, targetFeatureToIgnore, out result.inFovCount,
-            out result.visibleCount, out plan.minimumDistance, out plan.nearestBlockerM, batch, plan);
+            out result.visibleCount, out plan.minimumDistance, out plan.nearestBlockerM, out plan.nearestBlocker, batch, plan);
         MeasureProjectedTargetArea(targetRenderers, plan, batch);
         MeasureSunVisibility(sunDirection, plan, batch);
         return plan;
@@ -181,14 +183,14 @@ public abstract partial class SpatialSensorViewBase : MonoBehaviour
         result.occlusionDistanceAvailable = !float.IsPositiveInfinity(plan.nearestBlockerM);
         if (result.occlusionDistanceAvailable) result.occlusionDistanceM = plan.nearestBlockerM;
         float angle = MeasureOcclusionAngle(plan.markerPoints, plan.markerIgnore,
-            result.inFovCount, plan.nearestBlockerM, 90);
+            result.inFovCount, plan.nearestBlockerM, plan.nearestBlocker, 90, out var anglePart);
         result.occlusionAngleAvailable = !float.IsPositiveInfinity(angle);
         if (result.occlusionAngleAvailable) result.occlusionAngleDeg = angle;
         var warnings = new List<SpatialWarningCondition>(3);
         if (DistanceWarning(plan.nearestBlockerM))
-            warnings.Add(SpatialWarningCondition.Distance(plan.nearestBlockerM, configuration.occlusionDistanceThresholdM, 0));
+            warnings.Add(SpatialWarningCondition.Distance(plan.nearestBlockerM, configuration.occlusionDistanceThresholdM, 0, plan.nearestBlocker));
         if (AngleWarning(angle))
-            warnings.Add(SpatialWarningCondition.Angle(angle, configuration.occlusionAngleThresholdDeg, 0));
+            warnings.Add(SpatialWarningCondition.Angle(angle, configuration.occlusionAngleThresholdDeg, 0, anglePart));
         if (IlluminationWarning(result.illuminationAvailable ? result.normalizedIllumination : 0))
             warnings.Add(SpatialWarningCondition.Illumination(result.normalizedIllumination, configuration.warningThreshold, 0));
         result.warning = warnings.Count > 0;
@@ -213,15 +215,18 @@ public abstract partial class SpatialSensorViewBase : MonoBehaviour
 
     public Vector2Int CountOcclusion(Vector3[] samplePoints, Transform ignoredGeometry)
     {
-        MeasureMarkerVisibility(samplePoints, ignoredGeometry, out int inView, out int visible, out _, out _);
+        MeasureMarkerVisibility(samplePoints, ignoredGeometry, out int inView, out int visible, out _, out _, out _);
         return new Vector2Int(inView, inView - visible);
     }
 
-    internal Vector2Int ForecastOcclusion(Vector3[] points, Transform ignore, out float nearestBlockerM, out float angleDeg)
+    internal Vector2Int ForecastOcclusion(Vector3[] points, Transform ignore, out float nearestBlockerM, out float angleDeg,
+        out SpatialOccluderIdentity distancePart, out SpatialOccluderIdentity anglePart)
     {
-        MeasureMarkerVisibility(points, ignore, out int inView, out int visible, out _, out nearestBlockerM);
+        MeasureMarkerVisibility(points, ignore, out int inView, out int visible, out _, out nearestBlockerM, out distancePart);
+        anglePart = null;
         angleDeg = configuration.warningEnabled && configuration.occlusionAngleThresholdDeg > 0
-            ? MeasureOcclusionAngle(points, ignore, inView, nearestBlockerM, configuration.occlusionAngleThresholdDeg)
+            ? MeasureOcclusionAngle(points, ignore, inView, nearestBlockerM, distancePart,
+                configuration.occlusionAngleThresholdDeg, out anglePart)
             : float.PositiveInfinity;
         return new Vector2Int(inView, inView - visible);
     }
@@ -236,27 +241,47 @@ public abstract partial class SpatialSensorViewBase : MonoBehaviour
         return x * x + y * y <= 1f;
     }
 
-    private float MeasureOcclusionAngle(Vector3[] points, Transform ignore, int inView, float nearestBlockerM, float limitDeg)
+    private float MeasureOcclusionAngle(Vector3[] points, Transform ignore, int inView, float nearestBlockerM,
+        SpatialOccluderIdentity distancePart, float limitDeg, out SpatialOccluderIdentity anglePart)
     {
+        anglePart = null;
         if (inView == 0) return float.PositiveInfinity;
-        if (!float.IsPositiveInfinity(nearestBlockerM)) return 0;
+        if (!float.IsPositiveInfinity(nearestBlockerM))
+        {
+            anglePart = distancePart;
+            return 0;
+        }
         if (OcclusionEdges == null) return float.PositiveInfinity;
         Vector2 tangent = ViewTangents();
         Vector3 origin = transform.position;
         float minimum = float.PositiveInfinity;
         foreach (Vector3 point in points)
-            if (IsPointInFov(point, tangent))
-                minimum = Mathf.Min(minimum, OcclusionEdges.Measure(origin, point - origin, ignore, Mathf.Min(minimum, limitDeg)));
+        {
+            if (!IsPointInFov(point, tangent)) continue;
+            float angle = OcclusionEdges.Measure(origin, point - origin, ignore, Mathf.Min(minimum, limitDeg), out var part);
+            RetainNearest(angle, part, ref minimum, ref anglePart);
+        }
         return minimum;
+    }
+
+    internal static void RetainNearest(float value, SpatialOccluderIdentity part, ref float minimum,
+        ref SpatialOccluderIdentity nearest)
+    {
+        // Keep the original minimum. Break ties only for presentation.
+        if (value < minimum || (value == minimum && part != null &&
+            (nearest == null || string.CompareOrdinal(part.partId, nearest.partId) < 0)))
+            nearest = part;
+        minimum = Mathf.Min(minimum, value);
     }
 
     private void MeasureMarkerVisibility(Vector3[] samplePoints, Transform targetFeatureToIgnore,
         out int inFovCount, out int visibleCount, out float minimumDistance, out float nearestBlockerM,
-        SpatialSensorRayBatch batch = null, Calculation plan = null)
+        out SpatialOccluderIdentity nearestBlocker, SpatialSensorRayBatch batch = null, Calculation plan = null)
     {
         Vector2 tangent = ViewTangents();
         minimumDistance = float.PositiveInfinity;
         nearestBlockerM = float.PositiveInfinity;
+        nearestBlocker = null;
         inFovCount = 0;
         visibleCount = 0;
         foreach (Vector3 point in samplePoints)
@@ -270,9 +295,9 @@ public abstract partial class SpatialSensorViewBase : MonoBehaviour
             if (ForecastRay != null)
             {
                 Vector3 endpoint = transform.position + ray / distance * Mathf.Max(0, distance - SpatialOcclusionEdges.TargetRayMarginM);
-                float hitM = ForecastRay(transform.position, endpoint, targetFeatureToIgnore, false);
+                float hitM = ForecastRay(transform.position, endpoint, targetFeatureToIgnore, false, out var hitPart);
                 if (float.IsPositiveInfinity(hitM)) visibleCount++;
-                else nearestBlockerM = Mathf.Min(nearestBlockerM, hitM);
+                else RetainNearest(hitM, hitPart, ref nearestBlockerM, ref nearestBlocker);
                 continue;
             }
             if (batch != null)
@@ -287,7 +312,7 @@ public abstract partial class SpatialSensorViewBase : MonoBehaviour
             else
             {
                 if (plan != null) AddBlocker(plan.blockers, firstBlocker);
-                nearestBlockerM = Mathf.Min(nearestBlockerM, hitDistanceM);
+                RetainNearest(hitDistanceM, firstBlocker, ref nearestBlockerM, ref nearestBlocker);
             }
         }
 
@@ -463,7 +488,7 @@ public abstract partial class SpatialSensorViewBase : MonoBehaviour
         foreach (Vector3 direction in SunDiskRays(sun))
         {
             Vector3 origin = transform.position + direction * 0.05f;
-            if (!float.IsPositiveInfinity(ForecastRay(origin, origin + direction * 10000f, null, true))) blocked++;
+            if (!float.IsPositiveInfinity(ForecastRay(origin, origin + direction * 10000f, null, true, out _))) blocked++;
         }
         return cosine * (1f - (float)blocked / (SunDiskRingSamples + 1));
     }

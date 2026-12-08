@@ -20,7 +20,7 @@ public sealed class SpatialForecastPhysics : IDisposable
     private readonly string scenePrefix = "7DOF 背景碰撞 " + Guid.NewGuid().ToString("N") + " ";
     private readonly List<Island> islands = new List<Island>();
     private readonly Dictionary<Collider, Transform> original = new Dictionary<Collider, Transform>();
-    private readonly HashSet<Collider> identified = new HashSet<Collider>();
+    private readonly Dictionary<Collider, SpatialOccluderIdentity> identified = new Dictionary<Collider, SpatialOccluderIdentity>();
     internal readonly SpatialOcclusionEdges Edges = new SpatialOcclusionEdges();
 
     public void AddCraft(SpatialCraftAssembly craft)
@@ -47,9 +47,10 @@ public sealed class SpatialForecastPhysics : IDisposable
             shape.transform.localScale = matrix.lossyScale;
             Collider collider = CopyCollider(source, shape);
             original.Add(collider, source.transform);
-            if (source.GetComponentInParent<SpatialOccluderIdentity>() != null)
+            var identity = source.GetComponentInParent<SpatialOccluderIdentity>();
+            if (identity != null)
             {
-                identified.Add(collider);
+                identified.Add(collider, identity);
                 Edges.Add(groupRoot, collider, source.transform, Matrix4x4.identity);
             }
             source.enabled = false;
@@ -106,8 +107,10 @@ public sealed class SpatialForecastPhysics : IDisposable
             }
     }
 
-    public float FirstHitDistance(Vector3 origin, Vector3 endpoint, Transform ignore, bool sun)
+    internal float FirstHitDistance(Vector3 origin, Vector3 endpoint, Transform ignore, bool sun,
+        out SpatialOccluderIdentity hitPart)
     {
+        hitPart = null;
         float closest = float.PositiveInfinity;
         float worldLength = Vector3.Distance(origin, endpoint);
         foreach (Island group in islands)
@@ -131,10 +134,10 @@ public sealed class SpatialForecastPhysics : IDisposable
                     if (hitDistance > 0.05f) return hitDistance;
                     continue;
                 }
-                if (!identified.Contains(hit.collider)) continue;
+                if (!identified.TryGetValue(hit.collider, out var identity)) continue;
                 Transform part = original[hit.collider];
                 if (ignore != null && (part == ignore || part.IsChildOf(ignore))) continue;
-                closest = Mathf.Min(closest, hitDistance);
+                SpatialSensorViewBase.RetainNearest(hitDistance, identity, ref closest, ref hitPart);
             }
         }
         return closest;

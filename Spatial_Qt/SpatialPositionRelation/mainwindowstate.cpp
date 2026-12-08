@@ -266,6 +266,24 @@ void MainWindow::sendPresentation()
         for (auto *slider : m_jointSliders) preview.append(slider->value() / 10.0);
         message["previewJointDegrees"] = preview;
     }
+    if (m_testAttitude->isEnabled() && m_testAttitude->isChecked()) {
+        const auto previewAngles = [this](int first) {
+            QJsonArray preview;
+            bool changed = false;
+            for (int i = first; i < first + 3; ++i) {
+                const int ticks = m_attitudeSliders[i]->value();
+                const double native = m_nativeAttitudeDegrees[i].toDouble();
+                const bool edited = ticks != qRound(native * 10.0);
+                changed |= edited;
+                preview.append(edited ? ticks / 10.0 : native);
+            }
+            return changed ? preview : QJsonArray{};
+        };
+        const auto stationAngles = previewAngles(0);
+        const auto visitorAngles = previewAngles(3);
+        if (!stationAngles.isEmpty()) message["previewStationEulerDeg"] = stationAngles;
+        if (!visitorAngles.isEmpty()) message["previewVisitorEulerDeg"] = visitorAngles;
+    }
     const QByteArray line = QJsonDocument(message).toJson(QJsonDocument::Compact) + '\n';
     m_socket->write(line);
     RuntimeData::appendLog(m_tcpOutLog, line);

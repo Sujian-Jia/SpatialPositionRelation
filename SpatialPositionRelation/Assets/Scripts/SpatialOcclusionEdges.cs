@@ -205,8 +205,10 @@ internal sealed class SpatialOcclusionEdges
         }
     }
 
-    internal float Measure(Vector3 origin, Vector3 ray, Transform ignore, float upperLimitDeg)
+    internal float Measure(Vector3 origin, Vector3 ray, Transform ignore, float upperLimitDeg,
+        out SpatialOccluderIdentity nearestPart)
     {
+        nearestPart = null;
         float range = ray.magnitude - TargetRayMarginM;
         if (range <= 0) return float.PositiveInfinity;
         var query = new Query {
@@ -223,6 +225,8 @@ internal sealed class SpatialOcclusionEdges
             toApex.m23 -= origin.z;
             SearchGroup(entry.Value, 0, toApex, ignore, ref query);
         }
+        if (query.nearest != null)
+            nearestPart = query.nearest.GetComponentInParent<SpatialOccluderIdentity>();
         return query.found ? Mathf.Atan2(query.sine, query.cosine) * Mathf.Rad2Deg : float.PositiveInfinity;
     }
 
@@ -231,6 +235,7 @@ internal sealed class SpatialOcclusionEdges
         public Vector3 direction;
         public float range, rangeSquared, cosine, sine;
         public bool found;
+        public Transform part, nearest;
     }
 
     private static Vector3 TransformedExtents(Matrix4x4 m, Vector3 e) => new Vector3(
@@ -277,8 +282,11 @@ internal sealed class SpatialOcclusionEdges
             if (part.box && part.localBounds.Contains(partToApex.inverse.MultiplyPoint3x4(Vector3.zero))) continue;
             Surface surface = part.GetSurface();
             if (surface != null)
+            {
+                query.part = part.identityPath;
                 SearchSurface(surface, 0, partToApex, partToApex.determinant < 0,
                     !part.box && Physics.queriesHitBackfaces, ref query);
+            }
         }
     }
 
@@ -376,6 +384,7 @@ internal sealed class SpatialOcclusionEdges
         query.cosine = cosine;
         query.sine = sine;
         query.found = true;
+        query.nearest = query.part;
     }
 }
 

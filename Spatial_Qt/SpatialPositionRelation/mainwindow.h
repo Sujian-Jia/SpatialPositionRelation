@@ -65,7 +65,9 @@ private:
     void sendPresentation();
     void updateJointControls();
     void displayJointAngles();
-    void clearJointPreview();
+    void updateAttitudeControls();
+    void displayAttitudeAngles();
+    void clearPreviews();
     // 读取界面当前值并拼成一份状态快照。
     QJsonObject currentState() const;
     // 处理 Unity 回来的一整行 JSON。
@@ -139,6 +141,7 @@ private:
     QCheckBox *m_showRays = nullptr;
     QCheckBox *m_showSunVector = nullptr;
     QCheckBox *m_testJoints = nullptr;
+    QCheckBox *m_testAttitude = nullptr;
     QCheckBox *m_manualSolarDiagnostic = nullptr;
     QComboBox *m_manualSolarRole = nullptr;
     QComboBox *m_raySensor = nullptr;
@@ -154,6 +157,9 @@ private:
     QVector<QSlider *> m_jointSliders;
     QVector<QDoubleSpinBox *> m_jointValues;
     QJsonArray m_nativeJointDegrees;
+    QVector<QSlider *> m_attitudeSliders;
+    QVector<QDoubleSpinBox *> m_attitudeValues;
+    QJsonArray m_nativeAttitudeDegrees;
     QVector<QDoubleSpinBox *> m_orbitSpins;
     QDateTimeEdit *m_epochUtcEdit = nullptr;
     QDoubleSpinBox *m_fovHorizontal = nullptr;

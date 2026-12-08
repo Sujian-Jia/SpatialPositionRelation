@@ -5,6 +5,8 @@
 #include <QRegularExpression>
 
 namespace {
+constexpr int SevereOcclusionPercent = 80;
+
 QString blockersText(const QJsonArray &blockers, const QString &chaserCraftId)
 {
     QMap<QString, int> counts;
@@ -155,12 +157,22 @@ TelemetryDisplay::Row TelemetryDisplay::row(const QJsonObject &sensor, const QSt
     occlusion.text = status == "FullyBlocked" ? "观测点全部遮挡" : status == "PartiallyBlocked" ? "观测点部分遮挡"
         : status == "Visible" ? "观测点无遮挡" : status == "OutOfFov" ? "观测点在视场外" : "无数据";
     QStringList occlusionHelp{occlusion.text, "遮挡情况按目标观测点判断。可见区域按目标投影面积计算。"};
-    if (sensor.value("occlusionAngleAvailable").toBool() && sensor.value("inFovCount").toInt() > 0)
+    const int inFov = sensor.value("inFovCount").toInt();
+    const int visible = sensor.value("visibleCount").toInt(-1);
+    bool severe = false;
+    if ((status == "FullyBlocked" || status == "PartiallyBlocked") && inFov > 0 && visible >= 0 && visible <= inFov) {
+        const int blocked = inFov - visible;
+        severe = 100LL * blocked > SevereOcclusionPercent * static_cast<qint64>(inFov);
+        occlusionHelp.append(QString("视场内观测点遮挡：%1 / %2（%3%）。超过 %4% 时标红。")
+            .arg(blocked).arg(inFov).arg(100.0 * blocked / inFov, 0, 'f', 1).arg(SevereOcclusionPercent));
+    }
+    if (sensor.value("occlusionAngleAvailable").toBool() && inFov > 0)
         occlusionHelp.append("遮挡角：" + numeric(sensor.value("occlusionAngleDeg"), 1, 2) + "°");
     occlusionHelp.append(occlusionAlerts.details);
     occlusion.help = occlusionHelp.join("\n\n");
-    occlusion.warning = !occlusionAlerts.details.isEmpty();
-    if (occlusion.warning) occlusion.text += "\n" + occlusionAlerts.summary();
+    const bool hasOcclusionAlert = !occlusionAlerts.details.isEmpty();
+    occlusion.warning = status == "FullyBlocked" || severe || hasOcclusionAlert;
+    if (hasOcclusionAlert) occlusion.text += "\n" + occlusionAlerts.summary();
 
     cells[Blockers].text = blockersText(sensor.value("blockers").toArray(), chaserCraftId);
     auto &forecast = cells[ForecastInterval];
@@ -174,8 +186,11 @@ TelemetryDisplay::Row TelemetryDisplay::row(const QJsonObject &sensor, const QSt
             ? QString("至 %1 s 无遮挡").arg(numeric(through)) : QString("已预测至 %1 s").arg(numeric(through));
     }
 
-    QString recommendation = sensor.value("recommendation").toString();
-    if (!sensor.value("targetResolved").toBool(true)) recommendation.prepend("按当前目标计算 · ");
+    QString recommendation;
+    if (occlusionAlerts.details.isEmpty() && lightAlerts.details.isEmpty()) {
+        recommendation = sensor.value("recommendation").toString();
+        if (!sensor.value("targetResolved").toBool(true)) recommendation.prepend("按当前目标计算 · ");
+    }
     auto &direction = cells[Direction];
     direction.text = directions.isEmpty() ? recommendation : directions.first();
     if (direction.text.isEmpty()) direction.text = "—";

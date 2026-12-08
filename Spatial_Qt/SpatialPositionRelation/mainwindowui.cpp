@@ -15,6 +15,7 @@
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QPushButton>
+#include <QScrollArea>
 #include <QScrollBar>
 #include <QSlider>
 #include <QSignalBlocker>
@@ -141,10 +142,11 @@ void MainWindow::buildUi()
             m_dynamicsEventsShown = 0;
             m_demoFinished = false;
             m_nativeJointDegrees = {};
+            m_nativeAttitudeDegrees = {};
         }
         m_demoActive = !m_demoActive;
         m_demoStarted = true;
-        clearJointPreview();
+        clearPreviews();
         m_demoButton->setText(m_demoActive ? "暂停" : "继续");
         startupEvent(m_demoActive ? "dynamics-play" : "dynamics-pause");
         sendState();
@@ -155,7 +157,8 @@ void MainWindow::buildUi()
         m_demoFinished = false;
         m_demoStarted = false;
         m_nativeJointDegrees = {};
-        clearJointPreview();
+        m_nativeAttitudeDegrees = {};
+        clearPreviews();
         ++m_demoRunId;
         m_dynamicsEventsShown = 0;
         startupEvent("dynamics-reset");
@@ -294,7 +297,10 @@ void MainWindow::buildUi()
     sensorLayout->addStretch(1);
     tabs->addTab(sensorTab, "敏感器");
 
-    auto *orbitTab = new QWidget(tabs);
+    auto *orbitScroll = new QScrollArea(tabs);
+    orbitScroll->setWidgetResizable(true);
+    orbitScroll->setFrameShape(QFrame::NoFrame);
+    auto *orbitTab = new QWidget;
     auto *orbitLayout = new QVBoxLayout(orbitTab);
     orbitLayout->setContentsMargins(8, 8, 8, 8);
     auto *orbitForm = new QFormLayout;
@@ -324,8 +330,45 @@ void MainWindow::buildUi()
     attitudes->addRow("己方", m_stationAttitude);
     attitudes->addRow("目标", m_visitorAttitude);
     orbitLayout->addLayout(attitudes);
+
+    auto *eulerGroup = new QGroupBox("惯性姿态欧拉角（Unity 坐标）", orbitTab);
+    auto *eulerLayout = new QGridLayout(eulerGroup);
+    m_testAttitude = new QCheckBox("测试惯性姿态", eulerGroup);
+    m_testAttitude->setToolTip("仅在待播放或播放完成时可操作。测试只改变总览画面。"
+                              "绕 Unity 世界轴依次施加 Z、X、Y 旋转，单位为度。");
+    eulerLayout->addWidget(m_testAttitude, 0, 0, 1, 3);
+    const QStringList roles = {"己方", "目标"};
+    for (const auto &role : roles) {
+        for (const auto &axis : axes) {
+            const QString name = role + " " + axis;
+            auto *slider = new QSlider(Qt::Horizontal, eulerGroup);
+            slider->setAccessibleName(name + " 姿态角滑块");
+            slider->setRange(-1800, 1800);
+            slider->setPageStep(100);
+            auto *value = makeSpin(-180, 180, 0.1, 1);
+            value->setAccessibleName(name + " 姿态角");
+            value->setSuffix("°");
+            value->setReadOnly(true);
+            value->setButtonSymbols(QAbstractSpinBox::NoButtons);
+            value->setMinimumWidth(72);
+            const int row = m_attitudeSliders.size() + 1;
+            eulerLayout->addWidget(new QLabel(name, eulerGroup), row, 0);
+            eulerLayout->addWidget(slider, row, 1);
+            eulerLayout->addWidget(value, row, 2);
+            m_attitudeSliders.append(slider);
+            m_attitudeValues.append(value);
+            connect(slider, &QSlider::valueChanged, this, [this, value](int ticks) {
+                value->setValue(ticks / 10.0);
+                if (m_testAttitude->isChecked()) sendPresentation();
+            });
+        }
+    }
+    displayAttitudeAngles();
+    updateAttitudeControls();
+    orbitLayout->addWidget(eulerGroup);
     orbitLayout->addStretch(1);
-    tabs->addTab(orbitTab, "轨道/姿态");
+    orbitScroll->setWidget(orbitTab);
+    tabs->addTab(orbitScroll, "轨道/姿态");
     controlLayout->addWidget(tabs);
     m_mainSplitter->addWidget(m_controlPanel);
 
@@ -393,6 +436,11 @@ void MainWindow::connectControls()
         updateJointControls();
         sendPresentation();
     });
+    connect(m_testAttitude, &QCheckBox::toggled, this, [this] {
+        displayAttitudeAngles();
+        updateAttitudeControls();
+        sendPresentation();
+    });
     connect(m_solarSlider, &QSlider::valueChanged, this, changed);
     connect(m_solarSlider, &QSlider::sliderReleased, this, [this] {
         m_sendTimer->stop();
@@ -457,12 +505,37 @@ void MainWindow::displayJointAngles()
     }
 }
 
-void MainWindow::clearJointPreview()
+void MainWindow::updateAttitudeControls()
 {
-    const QSignalBlocker block(m_testJoints);
+    const bool available = m_nativeAttitudeDegrees.size() == 6 && (!m_demoStarted || m_demoFinished);
+    m_testAttitude->setEnabled(available);
+    for (auto *slider : m_attitudeSliders) slider->setEnabled(available && m_testAttitude->isChecked());
+}
+
+void MainWindow::displayAttitudeAngles()
+{
+    for (int i = 0; i < m_attitudeSliders.size(); ++i) {
+        auto *slider = m_attitudeSliders[i];
+        auto *value = m_attitudeValues[i];
+        const QSignalBlocker block(slider);
+        const bool hasSample = i < m_nativeAttitudeDegrees.size();
+        const int ticks = hasSample ? qRound(m_nativeAttitudeDegrees[i].toDouble() * 10.0) : slider->minimum();
+        value->setSpecialValueText(hasSample ? QString() : QStringLiteral("—"));
+        slider->setValue(ticks);
+        value->setValue(ticks / 10.0);
+    }
+}
+
+void MainWindow::clearPreviews()
+{
+    const QSignalBlocker blockJoints(m_testJoints);
+    const QSignalBlocker blockAttitude(m_testAttitude);
     m_testJoints->setChecked(false);
+    m_testAttitude->setChecked(false);
     displayJointAngles();
+    displayAttitudeAngles();
     updateJointControls();
+    updateAttitudeControls();
 }
 
 // 把 Unity 的 telemetry JSON 转成 Qt 表格文字、颜色和悬停提示，不在这里重新做空间射线计算。
@@ -494,6 +567,15 @@ void MainWindow::showTelemetry(const QJsonObject &message)
         };
         m_stationAttitude->setText(attitudeText("stationCenter"));
         m_visitorAttitude->setText(attitudeText("visitorCenter"));
+        m_nativeAttitudeDegrees = {};
+        const auto stationEuler = native.value("stationEulerDeg").toArray();
+        const auto visitorEuler = native.value("visitorEulerDeg").toArray();
+        if (stationEuler.size() == 3 && visitorEuler.size() == 3) {
+            for (const auto &angle : stationEuler) m_nativeAttitudeDegrees.append(angle);
+            for (const auto &angle : visitorEuler) m_nativeAttitudeDegrees.append(angle);
+        }
+        if (!m_testAttitude->isChecked()) displayAttitudeAngles();
+        updateAttitudeControls();
         const int mode = native.value("mode").toInt();
         const auto events = native.value("eventTimesSec").toArray();
         const QStringList eventNames = {"工具接触", "机械臂抓捕", "对接口二次接触", "已发出锁紧请求", "端口锁紧", "已分离"};
@@ -523,9 +605,12 @@ void MainWindow::showTelemetry(const QJsonObject &message)
             m_demoButton->setText("重播");
             startupEvent("dynamics-finished");
             updateJointControls();
+            updateAttitudeControls();
             sendState();
         }
     } else if (!message.value("dynamicsError").toString().isEmpty()) {
+        m_nativeAttitudeDegrees = {};
+        clearPreviews();
         m_demoStatus->setText(message.value("dynamicsError").toString());
     }
     const auto describeWings = [&](const QString &role, bool &hasWings) {

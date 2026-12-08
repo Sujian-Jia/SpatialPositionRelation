@@ -150,7 +150,7 @@ public static class SpatialAlgorithmSelfTest
                     Vector3[] markers = { point };
                     var live = sensor.Calculate(target.transform, markers, Vector3.zero, false,
                         Quaternion.identity, 1, targetRenderers: renderers);
-                    object[] arguments = { markers, null, 0f, 0f };
+                    object[] arguments = { markers, null, 0f, 0f, null, null };
                     var predicted = (Vector2Int)forecast.Invoke(sensor, arguments);
                     int expected = expectedInView ? 1 : 0;
                     float predictedAngle = (float)arguments[3];

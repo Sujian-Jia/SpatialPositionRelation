@@ -117,6 +117,7 @@ public sealed class SpatialPresentationMessage
     public int demoRunId;
     public bool showSunVector;
     public float[] previewJointDegrees;
+    public float[] previewStationEulerDeg, previewVisitorEulerDeg;
 }
 
 /// <summary>
@@ -345,6 +346,7 @@ public sealed class SpatialDynamicsTelemetry
     public int mode;
     public double[] jointAnglesRad, eventTimesSec;
     public Pose stationCenter, visitorCenter, stationPort, visitorPort, tool, appliedTool;
+    public float[] stationEulerDeg, visitorEulerDeg;
     public Pose[] jointFrames, appliedJointFrames;
     public Vector3 grapple, stationPortVelocity, visitorPortVelocity, stationCenterVelocity, visitorCenterVelocity;
     public Vector3 appliedStationPort, appliedVisitorPort, appliedStationFace, appliedVisitorFace;
@@ -363,13 +365,38 @@ public sealed class SpatialWarningCondition
     public float timeSec;
     public string direction;
 
-    internal static SpatialWarningCondition Distance(float distanceM, float thresholdM, float timeSec) =>
-        new SpatialWarningCondition { kind = "occlusionDistance", measured = distanceM, threshold = thresholdM,
-            timeSec = timeSec, direction = "将目标视线移向无遮挡侧，增加与遮挡件的间隔" };
+    internal static SpatialWarningCondition Distance(float distanceM, float thresholdM, float timeSec,
+        SpatialOccluderIdentity part)
+    {
+        string label = PartLabel(part);
+        string direction = "";
+        if (label.Length != 0 && part.category == "SolarArray" &&
+            System.Text.RegularExpressions.Regex.IsMatch(part.partName, @"^太阳翼[0-9]+\z"))
+            direction = $"可试算整器沿{label}的展向相对平移，复核遮挡距离是否增大";
+        return new SpatialWarningCondition { kind = "occlusionDistance", measured = distanceM, threshold = thresholdM,
+            timeSec = timeSec, direction = direction };
+    }
 
-    internal static SpatialWarningCondition Angle(float angleDeg, float thresholdDeg, float timeSec) =>
-        new SpatialWarningCondition { kind = "occlusionAngle", measured = angleDeg, threshold = thresholdDeg,
-            timeSec = timeSec, direction = "将目标视线移离遮挡件投影，增大与轮廓边缘的夹角" };
+    internal static SpatialWarningCondition Angle(float angleDeg, float thresholdDeg, float timeSec,
+        SpatialOccluderIdentity part)
+    {
+        string label = PartLabel(part);
+        // The station docking axis is the port normal defined by stationPortNormal in native main.cpp.
+        string direction = label.Length == 0 ? "" :
+            $"限制夹角的部件为{label}。可试算绕空间站对接轴旋转，复核夹角是否增大";
+        return new SpatialWarningCondition { kind = "occlusionAngle", measured = angleDeg, threshold = thresholdDeg,
+            timeSec = timeSec, direction = direction };
+    }
+
+    private static string PartLabel(SpatialOccluderIdentity part)
+    {
+        if (part == null || string.IsNullOrEmpty(part.partId) || string.IsNullOrEmpty(part.partName)) return "";
+        var owner = part.GetComponentInParent<SpatialCraftAssembly>();
+        if (owner == null) return "";
+        if (owner.craftId == SpatialDynamicsAdapter.StationId) return "空间站「" + part.partName + "」";
+        if (owner.craftId == SpatialDynamicsAdapter.VisitorId) return "来访航天器「" + part.partName + "」";
+        return "";
+    }
 
     internal static SpatialWarningCondition Illumination(float illumination, float threshold, float timeSec) =>
         new SpatialWarningCondition { kind = "illumination", measured = illumination, threshold = threshold,

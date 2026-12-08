@@ -60,7 +60,7 @@ public abstract class SpatialSimulationBase : MonoBehaviour
     {
         Camera.onPostRender -= RecordFirstFrame;
         ClearForecast();
-        ClearArmPreview();
+        ClearPreviews();
         dynamics?.Dispose();
     }
     private float telemetryTimer;
@@ -76,7 +76,7 @@ public abstract class SpatialSimulationBase : MonoBehaviour
     private bool forecastFailed;
     private const string GrappleTargetId = "GRAPPLE-FIXTURE";
     private bool demoStarted;
-    private SpatialArmPreview armPreview;
+    private SpatialOverviewPreview stationPreview, visitorPreview;
 
     private void ClearForecast()
     {
@@ -115,13 +115,14 @@ public abstract class SpatialSimulationBase : MonoBehaviour
     }
 
     private static Vector2Int EvaluateForecastOcclusion(SpatialSensorView view,
-        SpatialCraftAssembly station, SpatialCraftAssembly visitor, out float nearestBlockerM, out float angleDeg)
+        SpatialCraftAssembly station, SpatialCraftAssembly visitor, out float nearestBlockerM, out float angleDeg,
+        out SpatialOccluderIdentity distancePart, out SpatialOccluderIdentity anglePart)
     {
         SpatialCraftAssembly target = ResolveSensorTarget(view.configuration, visitor, station,
             out Transform feature, out Renderer[] renderers, out _, out bool surface, out Transform ignore);
         Vector3[] points = surface ? TargetCraftSurfaceSamplePoints(renderers, feature, view.transform.position)
             : TargetSamplePoints(feature, TargetHalfSpan(view.configuration, feature, target));
-        return view.ForecastOcclusion(points, ignore, out nearestBlockerM, out angleDeg);
+        return view.ForecastOcclusion(points, ignore, out nearestBlockerM, out angleDeg, out distancePart, out anglePart);
     }
 
     private static bool SameOcclusionConfiguration(SpatialStateMessage a, SpatialStateMessage b)
@@ -285,7 +286,7 @@ public abstract class SpatialSimulationBase : MonoBehaviour
             if (!(incoming.dynamicsSpeed >= 0.25 && incoming.dynamicsSpeed <= 16)) incoming.dynamicsSpeed = 1;
             if (state.demoRunId != incoming.demoRunId)
             {
-                ClearArmPreview();
+                ClearPreviews();
                 demoStarted = false;
                 jointCaptureStarted = false;
                 if (dynamics != null)
@@ -296,7 +297,7 @@ public abstract class SpatialSimulationBase : MonoBehaviour
             }
             if (incoming.demoDocking)
             {
-                ClearArmPreview();
+                ClearPreviews();
                 demoStarted = true;
             }
             if (!SameOcclusionConfiguration(state, incoming)) ClearForecast();
@@ -310,10 +311,12 @@ public abstract class SpatialSimulationBase : MonoBehaviour
         }
     }
 
-    private void ClearArmPreview()
+    private void ClearPreviews()
     {
-        armPreview?.Dispose();
-        armPreview = null;
+        stationPreview?.Dispose();
+        visitorPreview?.Dispose();
+        stationPreview = null;
+        visitorPreview = null;
     }
 
     private void SetSunVisuals(bool visible)
@@ -327,15 +330,37 @@ public abstract class SpatialSimulationBase : MonoBehaviour
     {
         if (presentation == null || presentation.demoRunId != state.demoRunId) return;
         SetSunVisuals(presentation.showSunVector);
-        if (dynamics == null || dynamicsError != null || state.demoDocking || demoStarted && !dynamics.Finished ||
-            !SpatialArmPreview.ValidAngles(presentation.previewJointDegrees) ||
-            !TryGetActiveCraft(out _, out var station) || overviewCamera == null)
+        if (dynamics == null || dynamicsError != null || state.demoDocking || (demoStarted && !dynamics.Finished) ||
+            !TryGetActiveCraft(out var visitor, out _) || overviewCamera == null)
         {
-            ClearArmPreview();
+            ClearPreviews();
             return;
         }
-        armPreview ??= dynamics.CreateOverviewPreview(overviewCamera);
-        armPreview.SetAngles(presentation.previewJointDegrees);
+
+        bool showJoints = SpatialOverviewPreview.ValidAngles(presentation.previewJointDegrees, 7);
+        bool showStation = SpatialOverviewPreview.ValidAngles(presentation.previewStationEulerDeg, 3);
+        bool showVisitor = SpatialOverviewPreview.ValidAngles(presentation.previewVisitorEulerDeg, 3);
+        if (stationPreview != null && (stationPreview.WholeCraft != showStation || (!showStation && !showJoints)))
+        {
+            stationPreview.Dispose();
+            stationPreview = null;
+        }
+        if (showStation || showJoints)
+        {
+            stationPreview ??= dynamics.CreateStationOverviewPreview(overviewCamera, showStation);
+            stationPreview.Attitude = showStation ? SpatialOverviewPreview.EulerRotation(presentation.previewStationEulerDeg) : (Quaternion?)null;
+            stationPreview.JointDegrees = showJoints ? presentation.previewJointDegrees : null;
+        }
+        if (showVisitor)
+        {
+            visitorPreview ??= new SpatialOverviewPreview(visitor, overviewCamera, wholeCraft: true);
+            visitorPreview.Attitude = SpatialOverviewPreview.EulerRotation(presentation.previewVisitorEulerDeg);
+        }
+        else if (visitorPreview != null)
+        {
+            visitorPreview.Dispose();
+            visitorPreview = null;
+        }
     }
 
     /// <summary>

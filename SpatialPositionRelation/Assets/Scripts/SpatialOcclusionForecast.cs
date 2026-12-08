@@ -15,7 +15,8 @@ public sealed class SpatialOcclusionForecast : IDisposable
     private readonly SpatialSensorView[] views;
     private readonly Dictionary<string, SpatialSensorConfig> configurations = new Dictionary<string, SpatialSensorConfig>();
     internal delegate Vector2Int MeasureOcclusion(SpatialSensorView view, SpatialCraftAssembly station,
-        SpatialCraftAssembly visitor, out float nearestBlockerM, out float angleDeg);
+        SpatialCraftAssembly visitor, out float nearestBlockerM, out float angleDeg,
+        out SpatialOccluderIdentity distancePart, out SpatialOccluderIdentity anglePart);
     private readonly Func<double, (Vector3 direction, bool earthShadow)> solarAtTime;
     private readonly Action<SpatialCraftAssembly, Vector3, bool> trackSolar;
     private readonly SpatialCraftAssembly station;
@@ -28,7 +29,9 @@ public sealed class SpatialOcclusionForecast : IDisposable
         public readonly double time;
         public readonly int inView, blocked;
         public readonly float distanceWarningM, angleWarningDeg, illuminationWarning;
-        public Sample(double time, int inView, int blocked, float distanceWarningM, float angleWarningDeg, float illuminationWarning)
+        public readonly SpatialOccluderIdentity distancePart, anglePart;
+        public Sample(double time, int inView, int blocked, float distanceWarningM, float angleWarningDeg, float illuminationWarning,
+            SpatialOccluderIdentity distancePart, SpatialOccluderIdentity anglePart)
         {
             this.time = time;
             this.inView = inView;
@@ -36,6 +39,8 @@ public sealed class SpatialOcclusionForecast : IDisposable
             this.distanceWarningM = distanceWarningM;
             this.angleWarningDeg = angleWarningDeg;
             this.illuminationWarning = illuminationWarning;
+            this.distancePart = distancePart;
+            this.anglePart = anglePart;
         }
     }
 
@@ -104,12 +109,13 @@ public sealed class SpatialOcclusionForecast : IDisposable
             foreach (SpatialSensorView view in views)
             {
                 if (!sensors.TryGetValue(view.sensorId, out List<Sample> samples)) continue;
-                Vector2Int counts = evaluate(view, station, visitor, out float nearestBlockerM, out float angleDeg);
+                Vector2Int counts = evaluate(view, station, visitor, out float nearestBlockerM, out float angleDeg,
+                    out var distancePart, out var anglePart);
                 float illumination = view.ForecastIllumination(sun, earthShadow);
                 samples.Add(new Sample(geometry.TimeSec, counts.x, counts.y,
                     view.DistanceWarning(nearestBlockerM) ? nearestBlockerM : float.PositiveInfinity,
                     view.AngleWarning(angleDeg) ? angleDeg : float.PositiveInfinity,
-                    view.IlluminationWarning(illumination) ? illumination : 0));
+                    view.IlluminationWarning(illumination) ? illumination : 0, distancePart, anglePart));
             }
             through = geometry.TimeSec;
             if (through == SpatialDynamicsAdapter.EndTime)
@@ -141,9 +147,9 @@ public sealed class SpatialOcclusionForecast : IDisposable
             Sample sample = samples[i];
             float timeSec = (float)Math.Max(now, sample.time);
             if (distance == null && !float.IsPositiveInfinity(sample.distanceWarningM))
-                distance = SpatialWarningCondition.Distance(sample.distanceWarningM, config.occlusionDistanceThresholdM, timeSec);
+                distance = SpatialWarningCondition.Distance(sample.distanceWarningM, config.occlusionDistanceThresholdM, timeSec, sample.distancePart);
             if (angle == null && !float.IsPositiveInfinity(sample.angleWarningDeg))
-                angle = SpatialWarningCondition.Angle(sample.angleWarningDeg, config.occlusionAngleThresholdDeg, timeSec);
+                angle = SpatialWarningCondition.Angle(sample.angleWarningDeg, config.occlusionAngleThresholdDeg, timeSec, sample.anglePart);
             if (illumination == null && sample.illuminationWarning > 0)
                 illumination = SpatialWarningCondition.Illumination(sample.illuminationWarning, config.warningThreshold, timeSec);
             if (sample.blocked == 0)

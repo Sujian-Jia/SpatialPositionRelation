@@ -70,8 +70,8 @@ public sealed class SpatialDynamicsAdapter : IDisposable
 
     // Reflection of the native axial +Z is Unity +Z. Preview deltas are applied
     // in the post-joint local frames of a render-only copy of the calibrated assembly.
-    internal SpatialArmPreview CreateOverviewPreview(Camera camera) =>
-        new SpatialArmPreview(station, camera, JointDegrees, Vector3.forward);
+    internal SpatialOverviewPreview CreateStationOverviewPreview(Camera camera, bool wholeCraft) =>
+        new SpatialOverviewPreview(station, camera, wholeCraft, JointDegrees, Vector3.forward);
 
     public SpatialDynamicsAdapter ForForecastGeometry(SpatialCraftAssembly stationCopy, SpatialCraftAssembly visitorCopy)
         => new SpatialDynamicsAdapter(stationCopy, visitorCopy, forecastOnly: true);
@@ -272,6 +272,8 @@ public sealed class SpatialDynamicsAdapter : IDisposable
             result.linkStarts[i] = station.armSourceMeshes[i].TransformPoint(station.armSourceNear[i]);
             result.linkEnds[i] = station.armSourceMeshes[i].TransformPoint(station.armSourceFar[i]);
         }
+        result.stationEulerDeg = SpatialOverviewPreview.EulerDegrees(result.stationCenter.rotation);
+        result.visitorEulerDeg = SpatialOverviewPreview.EulerDegrees(result.visitorCenter.rotation);
         Array.Copy(frame, Events, result.eventTimesSec, 0, 6);
         return result;
     }
