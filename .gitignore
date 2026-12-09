@@ -5,6 +5,7 @@
 !/.gitignore
 !/.gitattributes
 !/README.md
+!/assets/
 !/SpatialPositionRelation/
 !/Spatial_Qt/
 

@@ -6,6 +6,31 @@
 
 *默认 `arm` 工况在 51.48 秒时的对接画面。*
 
+## 功能演示
+
+下面四段循环画面取自程序实际录制的 `CRDS-PORT` 敏感器相机帧与逐帧遥测，分别演示相对位姿与视场进出、遮挡判据、太阳光照，以及界面各区域的放大与倍速操作。
+
+<table>
+  <tr>
+    <td align="center" width="50%"><img src="assets/media/approach/demo.gif" width="430" alt="目标进入并退出敏感器视场的接近过程"></td>
+    <td align="center" width="50%"><img src="assets/media/occlusion/demo.gif" width="430" alt="中央区域放大后的可见比例与遮挡物变化"></td>
+  </tr>
+  <tr>
+    <td align="center"><strong>接近过程 · 目标进出视场</strong></td>
+    <td align="center"><strong>遮挡判据 · 可见比例与遮挡物</strong></td>
+  </tr>
+  <tr>
+    <td align="center" width="50%"><img src="assets/media/illumination/demo.gif" width="430" alt="太阳入射角、可见采样点与遮挡比随时间变化"></td>
+    <td align="center" width="50%"><img src="assets/media/interface/demo.gif" width="430" alt="Qt 面板、Unity 总览、双路相机与遥测表的局部放大导览"></td>
+  </tr>
+  <tr>
+    <td align="center"><strong>太阳光照 · 遮挡与受光</strong></td>
+    <td align="center"><strong>界面导览 · 局部放大与倍速</strong></td>
+  </tr>
+</table>
+
+相机帧与状态、可见比例、遮挡比取自同一帧遥测。播放、倍率、视角和各列遥测的含义见下一节。
+
 ## 运行与操作
 
 从 [GitHub Releases](https://github.com/Sujian-Jia/SpatialPositionRelation/releases/latest) 下载 `SpatialPositionRelation.exe` 后双击。使用本地构建时，双击 `dist/SpatialPositionRelation.exe`。右上角显示「Unity 就绪 · TCP 已连接」后可开始操作。发布包内含 Qt、Unity Player、原生动力学插件和默认参数。首次运行会将依赖解包到 `dist/.spatial-runtime/`。当发布目录位于 C 盘或无法建立缓存时，程序会查找可写的非 C 盘本地固定卷。
